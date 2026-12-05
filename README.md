@@ -34,7 +34,7 @@ local:
   model: llama3.2:3b
 ```
 
-Set `local.model` to `llama3.2:3b` (the default) or `qwen3.5:4b` to try either model with your chosen hosting mode. Restart the AppHost after changing models so Aspire provisions the new weights. A local generation benchmark on an Apple M3 Pro measured 54.8 tokens/s for native Llama, 15.9 for Docker Llama and 36.7 for native Qwen. [Benchmark methods and results](docs/local-model-benchmark.md)
+Set `local.model` to `llama3.2:3b` (the default) or `qwen3.5:4b` to try either model with your chosen hosting mode. Aspire provisions the startup model when the AppHost starts. During a chat, use `/local MODEL` to switch to any installed model on the same Ollama endpoint. A local generation benchmark on an Apple M3 Pro measured 54.8 tokens/s for native Llama, 15.9 for Docker Llama and 36.7 for native Qwen. [Benchmark methods and results](docs/local-model-benchmark.md)
 
 JetBrains Mellum 2.1 Instruct is another tested local model. Its native Go coding trial returned a function that passed eight checks. [Mellum configuration, results and reproduction steps](docs/benchmarks/mellum-terminal.md)
 
@@ -88,6 +88,22 @@ history_turns: 8
 - **Storage.** Chats start in temporary memory. Choosing a named session saves its accepted exchanges and pinned note in local SQLite as plaintext. SQLite also stores inference metadata across launches. The default location is `operator/history.sqlite3` under Go’s OS-specific user configuration directory. Set `database` to choose a path.
 - **Observability.** Set `logging.file` and `logging.level` for JSON lifecycle logs. Set `telemetry.trace_file` to write OpenTelemetry JSON spans. Under Aspire, spans also go to the dashboard via OTLP/gRPC. Both file outputs are disabled by default. Prompt and answer text stay out of the application’s metadata fields.
 
+## Switching models during a chat
+
+Use `/models` to see the active route, both selected model IDs and the models installed on this Operator instance’s Ollama server. These commands work in the Aspire terminal and the standalone CLI.
+
+```text
+/models
+/local llama3.2:3b
+/local qwen3.5:4b
+/cloud gpt-5.4-mini
+/auto
+```
+
+Each selection applies to the next question in the same conversation. A local switch preloads the requested model and uses it for both answers and self-evaluation. If loading fails or you cancel with Ctrl+C, the previous selection stays active. To add a missing model, pull it on the Ollama server shown by `/models`.
+
+A cloud switch selects a model ID on the configured OpenAI-compatible endpoint. The next cloud request checks access. With the selections above, `/auto` tries Qwen first and escalates to the selected cloud model when needed. Model choices last for the running CLI; YAML supplies the defaults on the next launch. Add pricing under the selected cloud model ID to see cost estimates.
+
 ## Conversational agent memory
 
 Start a named session in the Aspire terminal with `/session trip`, or launch the CLI with `go run ./cmd/operator -session trip`. For example:
@@ -136,8 +152,9 @@ Mellum found the supplier’s missed shipment for “Why did we postpone the lau
 | --- | --- |
 | `/help` | Show available commands. |
 | `/stats` | Show session usage, escalations, failures, latency and estimated cost. |
-| `/models` | Show configured provider endpoints and model names. |
-| `/local`, `/cloud`, `/auto` | Change the route for subsequent requests. |
+| `/models` | Show the current route, selected models, endpoints and installed Ollama model IDs. |
+| `/local [MODEL]`, `/cloud [MODEL]` | Select local-only or cloud-only inference, optionally choosing a model by ID. |
+| `/auto` | Use local-first routing with the two currently selected models. |
 | `/threshold [value]` | Inspect or change the session threshold in the range 0–1. |
 | `/session [NAME]`, `/sessions` | Create or reopen a named conversation, inspect the current session or list saved names. |
 | `/session -` | Start a fresh temporary conversation. |

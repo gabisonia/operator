@@ -28,9 +28,11 @@ var (
 	cloudLabel = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("5"))
 )
 
-const help = `/local  /cloud  /auto    Switch inference mode
+const help = `/local [MODEL]           Use Ollama; optionally select and load a local model
+/cloud [MODEL]           Use the cloud; optionally select a cloud model
+/auto                    Route between the currently selected models
 /threshold [0..1]        Show or change the routing threshold
-/models                  Show configured models and endpoints
+/models                  Show selections, endpoints and installed Ollama models
 /stats                   Show session totals
 /history                 Show active conversation and recent routing history
 /session [NAME|-]        Create or resume a named chat; - starts a temporary chat
@@ -67,6 +69,7 @@ type Model struct {
 	threshold      float64
 	debug, leaving bool
 	cancel         context.CancelFunc
+	activity       string
 	stats          inference.Stats
 }
 
@@ -101,7 +104,7 @@ func (m *Model) View() string {
 		title += "  ·  " + m.session.Name
 	}
 	if m.cancel != nil {
-		return title + "\nWorking…  Ctrl+C to cancel\n"
+		return title + "\n" + clean(m.activity) + "  Ctrl+C to cancel\n"
 	}
 	return title + "\n" + m.input.View() + "\n"
 }
@@ -134,6 +137,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, tea.Quit
+	case modelCommandDone:
+		return m, m.finishModelCommand(ev)
 	case finished:
 		m.cancel()
 		m.cancel = nil
@@ -196,6 +201,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			ctx, cancel := context.WithCancel(m.ctx)
 			m.cancel = cancel
+			m.activity = "Working…"
 			mode, t := m.mode, m.threshold
 			var search tool.FuncTool
 			if m.session.Name != "" && len(m.history.Messages()) > 0 {
@@ -215,6 +221,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *Model) command(line string) tea.Cmd {
 	args := strings.Fields(line)
 	switch args[0] {
+	case "/local", "/cloud", "/models":
+		return m.modelCommand(args)
 	case "/session", "/sessions", "/context", "/note", "/recall":
 		return m.contextCommand(args[0], strings.TrimSpace(strings.TrimPrefix(line, args[0])))
 	}
@@ -226,12 +234,9 @@ func (m *Model) command(line string) tea.Cmd {
 		return printLine(help)
 	case "/stats":
 		return printLine(m.Summary())
-	case "/models":
-		c := m.engine.Config
-		return printLine(fmt.Sprintf("Ollama · %s · %s\nOpenAI-compatible · %s · %s", c.Local.Model, c.Local.Endpoint, c.Cloud.Model, c.Cloud.Endpoint))
-	case "/local", "/cloud", "/auto":
-		m.mode = args[0][1:]
-		return printLine("Mode " + m.mode)
+	case "/auto":
+		m.mode = "auto"
+		return printLine("Mode auto · " + m.engine.Config.Local.Model + " → " + m.engine.Config.Cloud.Model)
 	case "/threshold":
 		if len(args) > 1 {
 			v, err := strconv.ParseFloat(args[1], 64)

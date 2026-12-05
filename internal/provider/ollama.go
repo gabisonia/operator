@@ -9,6 +9,7 @@ import (
 	"io"
 	"iter"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -134,6 +135,36 @@ func (p *Ollama) post(ctx context.Context, path string, input ollamaRequest) (ol
 		return out, errors.New("Ollama did not complete the request")
 	}
 	return out, nil
+}
+
+// InstalledModels lists model IDs on the configured Ollama server.
+func InstalledModels(ctx context.Context, c config.Local) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.Endpoint, "/")+"/api/tags", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Ollama model list returned HTTP %d", resp.StatusCode)
+	}
+	var list struct{ Models []struct{ Name string } }
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&list); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, m := range list.Models {
+		if m.Name != "" {
+			ids = append(ids, m.Name)
+		}
+	}
+	slices.Sort(ids)
+	return ids, nil
 }
 
 func (p *Ollama) Preload(ctx context.Context) error {

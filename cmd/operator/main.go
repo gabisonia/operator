@@ -13,7 +13,6 @@ import (
 
 	"operator/config"
 	"operator/internal/benchmark"
-	"operator/internal/evaluation"
 	"operator/internal/inference"
 	"operator/internal/persistence"
 	"operator/internal/provider"
@@ -89,14 +88,8 @@ func run(ctx context.Context, args []string) (err error) {
 		defer cancel()
 		err = errors.Join(err, shutdown(flush))
 	}()
-	logs := false
-	for _, s := range c.Strategies {
-		if (s.Name == "logprob" || s.Name == "entropy") && s.Weight > 0 {
-			logs = true
-		}
-	}
-	local := provider.NewOllama(c.Local, logs)
-	e := &inference.Engine{Local: local, Cloud: provider.NewCloud(c.Cloud), Evaluator: evaluation.New(c.Strategies, provider.NewOllamaJudge(c.Local)), Config: c}
+	local, evaluator := inference.NewLocalPipeline(c)
+	e := &inference.Engine{Local: local, Cloud: provider.NewCloud(c.Cloud), Evaluator: evaluator, Config: c}
 	if bench || memoryBench || c.Mode != "cloud" {
 		fmt.Fprintln(os.Stderr, "Loading Ollama model", c.Local.Model)
 		if err := local.Preload(ctx); err != nil {

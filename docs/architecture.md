@@ -46,6 +46,8 @@ flowchart TD
 
 The UI submits one request at a time. The engine returns one final result; the completion action records its metadata in SQLite and the UI commits a successful answer to its bounded conversation. A write error is visible alongside the result. Cancellation propagates through HTTP requests and prevents a canceled local call from starting a cloud fallback. Failed turns, the self-evaluation prompt and rejected drafts stay outside the conversation.
 
+Model selection lives in the running CLI. When `/local MODEL` succeeds, the UI adopts a prepared engine containing the new Ollama generator and matching evaluator. The load uses the configured keep-alive and timeout. `/cloud MODEL` replaces the cloud adapter and updates the model ID used for pricing. Both paths reuse conversation state, memory tools, the routing threshold and accumulated statistics. `/auto` routes between the selected pair.
+
 ## Conversation context
 
 Operator assembles one provider-neutral transcript before routing. This keeps an accepted cloud answer available when the next turn returns to Ollama. The pinned SDK documents provider-specific session state, so Operator owns the shared conversation and passes explicit messages to each Agent Framework run. [Agent Framework Go session source](https://github.com/microsoft/agent-framework-go/blob/v0.3.1/agent/session.go)
