@@ -29,6 +29,12 @@ PROMPTS = {
     "interval": "Only the sample mean, 12.3, is known. Can we compute an exact numerical 95% confidence interval? Give one sentence.",
     "horses": "25 horses, five lanes, no times or ties, fixed relative speeds. Identify the fastest three in seven races. Name all possible top-three horses after race six and the entrants for race seven. Be concise.",
 }
+GO_PROMPT = (
+    "Write only the Go function StableUnique(input []int) []int. Preserve first-seen order, "
+    "return nil for nil input and a non-nil empty slice for empty non-nil input. "
+    "The result must not share backing storage with the input. Use expected O(n) time. "
+    "No package, imports, or markdown."
+)
 ANSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 BODY = re.compile(r"Total response time[^\n]*\n\s*\n(\S)")
 READY = "Ask a question or type /help"
@@ -140,21 +146,29 @@ def main():
     parser.add_argument("--ollama", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--passes", type=int, default=2)
+    parser.add_argument("--model", help="Ollama model tag to use for the local draft and judge")
+    parser.add_argument("--include-go", action="store_true", help="append the StableUnique coding exercise")
     args = parser.parse_args()
     if args.passes < 1 or not os.getenv("OPENAI_API_KEY"):
         parser.error("set OPENAI_API_KEY and use a positive number of passes")
     with tempfile.TemporaryDirectory() as directory, capture_drafts(args.ollama) as (endpoint, drafts):
         database = Path(directory) / "history.sqlite3"
         config = Path(directory) / "operator.yaml"
-        config.write_text("database: " + json.dumps(str(database)) + "\n")
+        settings = {"database": str(database)}
+        if args.model:
+            settings["local"] = {"model": args.model}
+        config.write_text(json.dumps(settings))
+        prompts = PROMPTS.copy()
+        if args.include_go:
+            prompts["go"] = GO_PROMPT
         env = dict(os.environ, TERM="xterm-256color", NO_COLOR="1", OPERATOR_OLLAMA_ENDPOINT=endpoint)
         with args.output.open("x") as output:
             for iteration in range(1, args.passes + 1):
-                for position, (name, prompt) in enumerate(PROMPTS.items(), 1):
+                for position, (name, prompt) in enumerate(prompts.items(), 1):
                     drafts.clear()
                     visible, answer = terminal_turn(args.binary.resolve(), config, env, prompt)
                     with contextlib.closing(sqlite3.connect(database)) as db:
-                        turn_id = (iteration - 1) * len(PROMPTS) + position
+                        turn_id = (iteration - 1) * len(prompts) + position
                         saved = db.execute("SELECT metadata FROM inference WHERE id = ?", (turn_id,)).fetchone()
                         if saved is None:
                             raise RuntimeError("missing metadata for this turn")
