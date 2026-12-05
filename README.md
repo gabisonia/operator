@@ -125,6 +125,8 @@ The benchmark uses the configured **live providers** in automatic mode and can i
 
 In the dashboard, select **benchmark → Console logs** to follow each prompt as it completes. Each entry shows the expected and actual route, the reason, the model that answered and the total elapsed time. The final summary counts expected escalations caught, missed escalations, extra escalations, expected local accepts, local provider failures and unanswered requests. A cloud failure still counts as an escalation decision. An undefined ratio displays as `n/a`. Provider failures produce a nonzero exit status so an outage is visible in automated runs.
 
+The end-to-end terminal benchmark drives the actual chat CLI and grades its discarded drafts and delivered answers. On an M3 Pro, the median Enter-to-answer wait was 5.58 s with Docker Llama and 2.13 s with native Llama across ten turns per backend. [Terminal benchmark, reproduction steps and per-turn results](docs/benchmarks/terminal-latency.md)
+
 ## Verify
 
 ```sh
