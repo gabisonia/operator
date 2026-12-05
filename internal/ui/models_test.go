@@ -104,8 +104,10 @@ func TestSwitchModelsDuringConversation(t *testing.T) {
 	cmd := enterCommand(m, "/models")
 	list := cmd().(modelCommandDone)
 	m.Update(list)
-	if !strings.Contains(list.message, "a:4b\n  z:3b") || !strings.Contains(list.message, cfg.Cloud.Model) {
-		t.Fatal(list.message)
+	for _, want := range []string{"Auto (default, active) · /models auto", "a:4b\n  z:3b", "Try " + cfg.Local.Model + " first. Use " + cfg.Cloud.Model} {
+		if !strings.Contains(list.message, want) {
+			t.Fatal(list.message)
+		}
 	}
 	cmd = enterCommand(m, "/local a:4b")
 	if m.mode != "auto" || m.engine != engine || m.cancel == nil {
@@ -124,7 +126,15 @@ func TestSwitchModelsDuringConversation(t *testing.T) {
 	if second.Record.Selected != "cloud" || second.Record.Cloud.Model != "cloud-alt" || second.Record.Cost == nil || *second.Record.Cost != 30.0/1e6 {
 		t.Fatal(second)
 	}
-	enterCommand(m, "/auto")
+	enterCommand(m, "/threshold 0.8")
+	list = enterCommand(m, "/models")().(modelCommandDone)
+	m.Update(list)
+	for _, want := range []string{"Auto (default)", "Cloud (active)", "Try a:4b first. Use cloud-alt", "below 0.8"} {
+		if !strings.Contains(list.message, want) {
+			t.Fatal(list.message)
+		}
+	}
+	enterCommand(m, "/models auto")
 	third := submit(t, m, "What did we decide?").result
 	if third.Record.Mode != "auto" || third.Record.Route != "escalate" || third.Record.Cloud.Model != "cloud-alt" || third.Record.Local.Model != "a:4b" || m.session.Name != "switch" {
 		t.Fatal(third)
@@ -144,5 +154,14 @@ func TestSwitchModelsDuringConversation(t *testing.T) {
 	m.Update(done)
 	if m.engine != current || m.mode != "auto" || m.cancel != nil {
 		t.Fatal("canceled switch was applied")
+	}
+}
+
+func TestConfiguredStartupModeLabel(t *testing.T) {
+	if got := modeMarkers("auto", "auto", "local"); got != " (active)" {
+		t.Fatal(got)
+	}
+	if got := modeMarkers("local", "auto", "local"); got != " (default)" {
+		t.Fatal(got)
 	}
 }

@@ -18,11 +18,33 @@ type modelCommandDone struct {
 	message string
 }
 
+func modeMarkers(mode, active, startup string) string {
+	var labels []string
+	if mode == startup {
+		labels = append(labels, "default")
+	}
+	if mode == active {
+		labels = append(labels, "active")
+	}
+	if len(labels) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(labels, ", ") + ")"
+}
+
+func (m *Model) selectAuto() tea.Cmd {
+	m.mode = "auto"
+	return printLine("Mode auto · " + m.engine.Config.Local.Model + " → " + m.engine.Config.Cloud.Model)
+}
+
 func (m *Model) modelCommand(args []string) tea.Cmd {
 	command := args[0]
 	mode := strings.TrimPrefix(command, "/")
 	if command == "/models" && len(args) != 1 {
-		return printLine("Usage: /models")
+		if len(args) == 2 && args[1] == "auto" {
+			return m.selectAuto()
+		}
+		return printLine("Usage: /models [auto]")
 	}
 	if len(args) > 2 {
 		return printLine("Usage: " + command + " [MODEL]")
@@ -46,9 +68,12 @@ func (m *Model) modelCommand(args []string) tea.Cmd {
 	m.cancel = cancel
 	if command == "/models" {
 		m.activity = "Listing installed Ollama models…"
-		cfg, active := current.Config, m.mode
+		cfg, active, threshold := current.Config, m.mode, m.threshold
 		return func() tea.Msg {
-			text := fmt.Sprintf("Mode %s\nLocal · %s · %s\nCloud · %s · %s\nInstalled on Ollama", active, cfg.Local.Model, cfg.Local.Endpoint, cfg.Cloud.Model, cfg.Cloud.Endpoint)
+			text := fmt.Sprintf("Auto%s · /models auto\n  Try %s first. Use %s if local inference fails, the answer fails review, or the routing score is missing or below %g.\nLocal%s · /local [MODEL]\n  %s · %s\nCloud%s · /cloud [MODEL]\n  %s · %s\nInstalled on Ollama",
+				modeMarkers("auto", active, cfg.Mode), cfg.Local.Model, cfg.Cloud.Model, threshold,
+				modeMarkers("local", active, cfg.Mode), cfg.Local.Model, cfg.Local.Endpoint,
+				modeMarkers("cloud", active, cfg.Mode), cfg.Cloud.Model, cfg.Cloud.Endpoint)
 			ids, err := provider.InstalledModels(ctx, cfg.Local)
 			switch {
 			case err != nil:

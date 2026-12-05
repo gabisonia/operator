@@ -32,7 +32,7 @@ const help = `/local [MODEL]           Use Ollama; optionally select and load a 
 /cloud [MODEL]           Use the cloud; optionally select a cloud model
 /auto                    Route between the currently selected models
 /threshold [0..1]        Show or change the routing threshold
-/models                  Show selections, endpoints and installed Ollama models
+/models [auto]           List modes and models, or select automatic routing
 /stats                   Show session totals
 /history                 Show active conversation and recent routing history
 /session [NAME|-]        Create or resume a named chat; - starts a temporary chat
@@ -235,8 +235,7 @@ func (m *Model) command(line string) tea.Cmd {
 	case "/stats":
 		return printLine(m.Summary())
 	case "/auto":
-		m.mode = "auto"
-		return printLine("Mode auto · " + m.engine.Config.Local.Model + " → " + m.engine.Config.Cloud.Model)
+		return m.selectAuto()
 	case "/threshold":
 		if len(args) > 1 {
 			v, err := strconv.ParseFloat(args[1], 64)

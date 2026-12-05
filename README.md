@@ -90,7 +90,7 @@ history_turns: 8
 
 ## Switching models during a chat
 
-Use `/models` to see the active route, both selected model IDs and the models installed on this Operator instance’s Ollama server. These commands work in the Aspire terminal and the standalone CLI.
+Open `/models` to see **Auto**, **Local** and **Cloud**, the selected model IDs and installed Ollama models. The list marks the startup mode as **default** and the current mode as **active**. Auto is the built-in default. It tries the selected local model first and sends the request to the selected cloud model if local inference or evaluation fails, or if the routing score is missing or below your threshold. Type `/models auto` or `/auto` to return to automatic routing with your current model choices. These commands work in the Aspire terminal and the standalone CLI.
 
 ```text
 /models
@@ -152,7 +152,7 @@ Mellum found the supplier’s missed shipment for “Why did we postpone the lau
 | --- | --- |
 | `/help` | Show available commands. |
 | `/stats` | Show session usage, escalations, failures, latency and estimated cost. |
-| `/models` | Show the current route, selected models, endpoints and installed Ollama model IDs. |
+| `/models [auto]` | List modes and models with active and default labels, or select Auto. |
 | `/local [MODEL]`, `/cloud [MODEL]` | Select local-only or cloud-only inference, optionally choosing a model by ID. |
 | `/auto` | Use local-first routing with the two currently selected models. |
 | `/threshold [value]` | Inspect or change the session threshold in the range 0–1. |
