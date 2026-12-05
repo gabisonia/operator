@@ -50,9 +50,9 @@ type Report struct {
 	TP, FP, TN, FN, LocalFailures int
 }
 
-func Run(ctx context.Context, e *inference.Engine, rows []Row) (Report, error) {
+func Run(ctx context.Context, e *inference.Engine, rows []Row, output io.Writer) (Report, error) {
 	var b Report
-	for _, row := range rows {
+	for i, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return b, err
 		}
@@ -76,10 +76,23 @@ func Run(ctx context.Context, e *inference.Engine, rows []Row) (Report, error) {
 		default:
 			b.TN++
 		}
+		expected := "local"
+		if *row.Expected {
+			expected = "escalate"
+		}
+		if _, err := fmt.Fprintf(output, "[%d/%d] %q\n  Expected %s · Routed %s · %s\n  Answer: %s · Total: %s\n",
+			i+1, len(rows), row.Prompt, expected, r.Route, r.Reason, r.AnswerSource(), inference.Elapsed(r.Total)); err != nil {
+			return b, err
+		}
+		if r.Error != "" {
+			if _, err := fmt.Fprintf(output, "  Error: %q\n", r.Error); err != nil {
+				return b, err
+			}
+		}
 	}
 	return b, nil
 }
 
 func (b Report) String() string {
-	return fmt.Sprintf("Rows %d · TP %d · FP %d · TN %d · FN %d\nEscalation precision %s · Recall %s · Local acceptance %s\nAverage latency %s · Estimated cloud cost %s\nLocal inference failures %d · Unanswered %d", b.Stats.Requests, b.TP, b.FP, b.TN, b.FN, inference.Percent(b.TP, b.TP+b.FP), inference.Percent(b.TP, b.TP+b.FN), inference.Percent(b.Stats.Local, b.Stats.Requests), b.Stats.Average(), b.Stats.CostText(), b.LocalFailures, b.Stats.Failures)
+	return fmt.Sprintf("\nBenchmark summary · %d requests\nAnswered locally %d · Answered by cloud %d · Unanswered %d\nEscalation precision %s · Recall %s · Local acceptance %s\nExpected escalations caught %d · Missed %d · Extra escalations %d · Expected local accepts %d\nAverage latency %s · Estimated cloud cost %s\nLocal inference failures %d", b.Stats.Requests, b.Stats.Local, b.Stats.Cloud, b.Stats.Failures, inference.Percent(b.TP, b.TP+b.FP), inference.Percent(b.TP, b.TP+b.FN), inference.Percent(b.Stats.Local, b.Stats.Requests), b.TP, b.FN, b.FP, b.TN, b.Stats.Average(), b.Stats.CostText(), b.LocalFailures)
 }

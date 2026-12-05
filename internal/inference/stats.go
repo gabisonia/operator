@@ -5,6 +5,25 @@ import (
 	"time"
 )
 
+// AnswerSource describes the call that supplied the answer shown to the user.
+func (r Record) AnswerSource() string {
+	switch {
+	case r.Selected == "local" && r.Local != nil:
+		return "Local · " + r.Local.Provider + " / " + r.Local.Model
+	case r.Selected == "cloud" && r.Cloud != nil:
+		return "Cloud · " + r.Cloud.Provider + " / " + r.Cloud.Model
+	default:
+		return "No answer"
+	}
+}
+
+func Elapsed(d time.Duration) string {
+	if d > 0 && d < time.Millisecond {
+		return "<1ms"
+	}
+	return d.Round(time.Millisecond).String()
+}
+
 type Stats struct {
 	Requests, Local, Cloud, Auto, Escalations, Failures, UnknownCosts int
 	Latency                                                           time.Duration
@@ -54,7 +73,7 @@ func (s Stats) Average() string {
 	if s.Requests == 0 {
 		return "n/a"
 	}
-	return (s.Latency / time.Duration(s.Requests)).Round(time.Microsecond).String()
+	return Elapsed(s.Latency / time.Duration(s.Requests))
 }
 
 func (s Stats) String() string {

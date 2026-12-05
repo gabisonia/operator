@@ -90,7 +90,7 @@ history_turns: 8
 | `/debug` | Toggle per-signal values, weights and detailed request metadata. |
 | `/exit` | End the session and print the summary. |
 
-Ctrl+C cancels an active request. At the prompt it exits. Mode and threshold changes last for the session. Each completed turn reports the selected provider and model, the gate decision, measured phase durations and available token metrics. For Ollama, tokens per second uses reported generation time when available. End-to-end throughput uses output tokens divided by measured call duration and is labeled separately.
+Ctrl+C cancels an active request. At the prompt it exits. Mode and threshold changes last for the session. The first two lines of each reply identify the provider and model that supplied the final answer and the total time you waited for inference and routing. Below the answer, **Routing** gives the decision and its reason. **Execution** breaks out the time spent on the local draft, evaluation and any cloud call, with available token counts and estimated cloud cost. For Ollama, tokens per second uses reported generation time when available. End-to-end throughput uses output tokens divided by measured call duration and is labeled separately.
 
 ## Benchmark the cascade
 
@@ -113,7 +113,7 @@ The benchmark uses the configured **live providers** in automatic mode and can i
 | Average latency | Mean elapsed time for local inference, evaluation, routing and any cloud call. Startup preload is excluded. |
 | Estimated cost | Sum of priced cloud calls. Calls with missing usage or pricing are counted separately. |
 
-The report includes the confusion matrix, local provider failures and unanswered requests. A cloud failure still counts as an escalation decision. An undefined ratio displays as `n/a`. Provider failures produce a nonzero exit status so an outage is visible in automated runs.
+In the dashboard, select **benchmark → Console logs** to follow each prompt as it completes. Each entry shows the expected and actual route, the reason, the model that answered and the total elapsed time. The final summary counts expected escalations caught, missed escalations, extra escalations, expected local accepts, local provider failures and unanswered requests. A cloud failure still counts as an escalation decision. An undefined ratio displays as `n/a`. Provider failures produce a nonzero exit status so an outage is visible in automated runs.
 
 ## Verify
 

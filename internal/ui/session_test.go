@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -22,6 +23,33 @@ type responder func(context.Context, []chat.Message) (chat.Answer, error)
 
 func (f responder) Generate(ctx context.Context, m []chat.Message) (chat.Answer, error) {
 	return f(ctx, m)
+}
+
+func TestResponseLayout(t *testing.T) {
+	score := 0.4
+	tokens := int64(12)
+	r := inference.Record{
+		Mode: "auto", Route: "escalate", Reason: "score below threshold", Threshold: 0.7,
+		Selected: "cloud", Total: 4 * time.Second,
+		Local:      &inference.Call{Provider: "ollama", Model: "local-model", Duration: time.Second},
+		Evaluation: &evaluation.Report{Score: &score}, EvaluationTime: time.Second,
+		Cloud: &inference.Call{Provider: "openai-compatible", Model: "cloud-model", Duration: 2 * time.Second, Usage: chat.Usage{Output: &tokens}},
+	}
+	got := format(inference.Result{Answer: "answer text", Record: r}, false)
+	for _, want := range []string{"Cloud · openai-compatible / cloud-model", "Total response time  4s", "answer text", "Routing", "score below threshold", "0.400 / threshold 0.7", "Execution", "Local inference 1s", "Evaluation      1s", "Cloud inference 2s", "12 output tokens", "6.0 tok/s end-to-end", "Est. cloud cost unavailable"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %s", want, got)
+		}
+	}
+	if strings.Index(got, "cloud-model") > strings.Index(got, "answer text") || strings.Contains(got, "input tokens") {
+		t.Fatal(got)
+	}
+	r.Selected, r.Route, r.Error = "", "failed", "canceled"
+	r.Cloud, r.Evaluation = nil, nil
+	got = format(inference.Result{Record: r}, false)
+	if !strings.Contains(got, "No answer") || strings.Contains(got, "Cloud inference") || strings.Contains(got, "Local score") {
+		t.Fatal(got)
+	}
 }
 
 // Drive the same asynchronous actions as a submitted Bubble Tea input.
@@ -60,7 +88,7 @@ func TestConversationAcrossRoutesAndFailures(t *testing.T) {
 	local := responder(func(_ context.Context, m []chat.Message) (chat.Answer, error) {
 		localCalls++
 		if m[0].Role == "system" {
-			return chat.Answer{Text: `{"check":"A required detail is missing.","verdict":"incorrect","score":0.2}`}, nil
+			return chat.Answer{Text: `{"check":"A required detail is missing.","grounded":false,"verdict":"incorrect","score":0.2}`}, nil
 		}
 		return chat.Answer{Text: "private draft"}, nil
 	})

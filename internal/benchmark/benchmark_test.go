@@ -32,9 +32,15 @@ func TestBenchmarkLabels(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := inference.Engine{Local: stub{}, Cloud: stub{}, Evaluator: evaluation.New([]config.Strategy{{Name: "validation", Weight: 1}}, nil), Config: c}
-	b, err := Run(t.Context(), &e, []Row{{"good", &no}, {"good", &no}, {"good", &yes}, {"bad", &yes}, {"bad", &no}})
+	var output strings.Builder
+	b, err := Run(t.Context(), &e, []Row{{"good", &no}, {"good", &no}, {"good", &yes}, {"bad", &yes}, {"bad", &no}}, &output)
 	if err != nil || b.TP != 1 || b.FP != 1 || b.TN != 2 || b.FN != 1 || b.Stats.Failures != 2 || b.Stats.UnknownCosts != 2 {
 		t.Fatal(b, err)
+	}
+	for _, want := range []string{"[1/5]", "Expected escalate · Routed local", "Answer: Local · ollama /", "[5/5]", "Answer: No answer", "Error:", "Total:"} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("missing %q in %s", want, &output)
+		}
 	}
 	for _, s := range []string{"precision 50.0%", "Recall 50.0%", "acceptance 60.0%", "2 cloud call(s) unpriced"} {
 		if !strings.Contains(b.String(), s) {

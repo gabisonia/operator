@@ -49,8 +49,8 @@ func TestJudgeAndValidation(t *testing.T) {
 	for _, tc := range []struct {
 		reply     string
 		available bool
-	}{{`{"check":"Computed the result independently.","verdict":"supported","score":0.5}`, true}, {`{"score":0.5}`, false}, {`{}`, false}, {`{"score":1.4}`, false}, {"maybe", false}} {
-		s := self(judge(tc.reply))(t.Context(), nil, chat.Answer{Text: "42"})
+	}{{`{"check":"8 times 7 equals 56.","grounded":true,"verdict":"supported","score":0.5}`, true}, {`{"score":0.5}`, false}, {`{}`, false}, {`{"score":1.4}`, false}, {"maybe", false}} {
+		s := self(judge(tc.reply))(t.Context(), nil, chat.Answer{Text: "56"})
 		if (s.Value != nil) != tc.available || s.NeedsReview == tc.available {
 			t.Fatal(tc, s)
 		}
@@ -83,9 +83,18 @@ func TestReferencedSteps(t *testing.T) {
 	}
 }
 
+func TestGroundingBeforeAcceptingSupportedVerdict(t *testing.T) {
+	for _, fields := range []string{`"grounded":false,`, ""} {
+		j := judge(`{"check":"The claimed results were never observed.",` + fields + `"verdict":"supported","score":0.99}`)
+		if !self(j)(t.Context(), nil, chat.Answer{Text: "draft"}).NeedsReview {
+			t.Fatal("accepted unsubstantiated verdict", fields)
+		}
+	}
+}
+
 func TestReviewVerdicts(t *testing.T) {
 	for _, verdict := range []string{"incorrect", "uncertain", "unsupported-value"} {
-		j := judge(`{"check":"An outcome remains unresolved.","verdict":"` + verdict + `","score":0.99}`)
+		j := judge(`{"check":"An outcome remains unresolved.","grounded":true,"verdict":"` + verdict + `","score":0.99}`)
 		if !self(j)(t.Context(), nil, chat.Answer{Text: "draft"}).NeedsReview {
 			t.Fatal(verdict)
 		}

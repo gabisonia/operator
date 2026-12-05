@@ -105,7 +105,8 @@ func run(ctx context.Context, args []string) (err error) {
 		}
 	}
 	if bench {
-		report, err := benchmark.Run(ctx, e, rows)
+		fmt.Printf("Routing benchmark · %d prompts · threshold %g\nLocal: %s · Cloud: %s\n\n", len(rows), c.Threshold, c.Local.Model, c.Cloud.Model)
+		report, err := benchmark.Run(ctx, e, rows, os.Stdout)
 		fmt.Println(report)
 		if err == nil && (report.Stats.Failures > 0 || report.LocalFailures > 0) {
 			return errors.New("benchmark encountered provider failures")

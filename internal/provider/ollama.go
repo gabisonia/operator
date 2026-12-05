@@ -37,10 +37,11 @@ const reviewFormat = `{
  "type":"object",
  "properties":{
   "check":{"type":"string","minLength":1,"maxLength":180},
+  "grounded":{"type":"boolean"},
   "verdict":{"type":"string","enum":["supported","incorrect","uncertain"]},
   "score":{"type":"number","minimum":0,"maximum":1}
  },
- "required":["check","verdict","score"],"additionalProperties":false
+ "required":["check","grounded","verdict","score"],"additionalProperties":false
 }`
 
 // NewOllamaJudge requests reproducible JSON reviews without collecting token evidence for the review itself.

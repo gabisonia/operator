@@ -125,13 +125,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.history.Commit(ev.query, ev.result.Answer)
 		}
 		m.logger.Info("turn completed", "mode", r.Mode, "route", r.Route, "selected", r.Selected, "duration", r.Total, "failed", r.Error != "")
-		text := clean(format(ev.result, m.debug))
-		switch r.Selected {
-		case "local":
-			text = localLabel.Render("Local ›") + "\n" + text
-		case "cloud":
-			text = cloudLabel.Render("Cloud ›") + "\n" + text
-		}
+		text := format(ev.result, m.debug)
 		if ev.saveErr != nil {
 			text += "\nCould not save inference history: " + clean(ev.saveErr.Error())
 		}
@@ -241,17 +235,25 @@ func (m *Model) command(line string) tea.Cmd {
 func format(res inference.Result, debug bool) string {
 	r := res.Record
 	var b strings.Builder
-	if r.Selected != "" {
-		b.WriteString(res.Answer)
-	} else {
-		fmt.Fprintf(&b, "Request failed: %s", r.Error)
+	style := heading
+	switch r.Selected {
+	case "local":
+		style = localLabel
+	case "cloud":
+		style = cloudLabel
 	}
-	fmt.Fprintf(&b, "\n\nRoute %s · %s", r.Route, r.Reason)
+	fmt.Fprintf(&b, "%s\nTotal response time  %s\n\n", style.Render(clean(r.AnswerSource())), inference.Elapsed(r.Total))
+	if r.Selected != "" {
+		b.WriteString(clean(res.Answer))
+	} else {
+		fmt.Fprintf(&b, "Request failed: %s", clean(r.Error))
+	}
+	fmt.Fprintf(&b, "\n\n%s\n  Decision      %s (%s mode)\n  Reason        %s", heading.Render("Routing"), clean(r.Route), clean(r.Mode), clean(r.Reason))
 	if e := r.Evaluation; e != nil {
 		if e.Score != nil {
-			fmt.Fprintf(&b, "\nLocal routing score %.3f", *e.Score)
+			fmt.Fprintf(&b, "\n  Local score   %.3f / threshold %g", *e.Score, r.Threshold)
 		} else {
-			b.WriteString("\nLocal routing score unavailable")
+			b.WriteString("\n  Local score   unavailable")
 		}
 		var names []string
 		for _, s := range e.Signals {
@@ -261,41 +263,40 @@ func format(res inference.Result, debug bool) string {
 			}
 			names = append(names, name)
 		}
-		fmt.Fprintf(&b, " · %s · evaluated in %s", strings.Join(names, " + "), r.EvaluationTime)
-		for _, s := range e.Signals {
-			if s.Usage != nil {
-				fmt.Fprintf(&b, "\nLocal judge%s", usage(*s.Usage))
+		fmt.Fprintf(&b, "\n  Strategies    %s", clean(strings.Join(names, " + ")))
+	}
+	fmt.Fprintf(&b, "\n\n%s", heading.Render("Execution"))
+	if r.Local != nil {
+		writeCall(&b, "Local inference", r.Local)
+	}
+	if r.Evaluation != nil {
+		fmt.Fprintf(&b, "\n  %-16s%s", "Evaluation", inference.Elapsed(r.EvaluationTime))
+		for _, signal := range r.Evaluation.Signals {
+			if signal.Usage != nil {
+				fmt.Fprintf(&b, "\n    Local judge%s", usage(*signal.Usage))
 			}
 		}
 	}
-	for _, stage := range []struct {
-		name string
-		call *inference.Call
-	}{{"local", r.Local}, {"cloud", r.Cloud}} {
-		c := stage.call
-		if c == nil {
-			continue
-		}
-		label := stage.name
-		if r.Selected == stage.name {
-			label += " (selected)"
-		}
-		fmt.Fprintf(&b, "\n%s · %s / %s · %s%s", label, c.Provider, c.Model, c.Duration, usage(c.Usage))
-		if c.Usage.Generation <= 0 && c.Usage.Output != nil && c.Duration > 0 {
-			fmt.Fprintf(&b, " · %.1f tok/s end-to-end", float64(*c.Usage.Output)/c.Duration.Seconds())
-		}
+	if r.Cloud != nil {
+		writeCall(&b, "Cloud inference", r.Cloud)
 	}
-	fmt.Fprintf(&b, "\nTotal %s", r.Total)
 	if r.Cost != nil {
-		fmt.Fprintf(&b, " · estimated cloud $%.6f", *r.Cost)
+		fmt.Fprintf(&b, "\n  Est. cloud cost $%.6f", *r.Cost)
 	} else if r.Cloud != nil {
-		b.WriteString(" · estimated cloud cost unavailable")
+		b.WriteString("\n  Est. cloud cost unavailable")
 	}
 	if debug {
 		data, _ := json.MarshalIndent(r, "", "  ")
 		fmt.Fprintf(&b, "\n%s", data)
 	}
 	return b.String()
+}
+
+func writeCall(b *strings.Builder, label string, c *inference.Call) {
+	fmt.Fprintf(b, "\n  %-16s%s\n    %s%s", label, inference.Elapsed(c.Duration), clean(c.Model), usage(c.Usage))
+	if c.Usage.Generation <= 0 && c.Usage.Output != nil && c.Duration > 0 {
+		fmt.Fprintf(b, " · %.1f tok/s end-to-end", float64(*c.Usage.Output)/c.Duration.Seconds())
+	}
 }
 
 func usage(u chat.Usage) string {
