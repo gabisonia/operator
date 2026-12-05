@@ -24,6 +24,12 @@ func (s *Store) OpenSession(ctx context.Context, name string, limit int) (state 
 	if err = tx.QueryRowContext(ctx, "SELECT version,note FROM sessions WHERE name=?", name).Scan(&state.Version, &state.Note); err != nil {
 		return state, err
 	}
+	if limit == 0 {
+		return state, tx.Commit()
+	}
+	if err := loadSummary(ctx, tx, &state, limit); err != nil {
+		return state, err
+	}
 	rows, err := tx.QueryContext(ctx, "SELECT question,answer FROM session_turns WHERE session=? ORDER BY version DESC LIMIT ?", name, limit)
 	if err != nil {
 		return state, err
@@ -37,6 +43,49 @@ func (s *Store) OpenSession(ctx context.Context, name string, limit int) (state 
 		state.Turns = append(state.Turns, chat.Message{Role: "user", Content: turn.User}, chat.Message{Role: "assistant", Content: turn.Assistant})
 	}
 	return state, tx.Commit()
+}
+
+// Cache the evicted prefix in the same snapshot as the recent transcript.
+// Session versions may have gaps from note edits and clears.
+func loadSummary(ctx context.Context, tx *sql.Tx, state *chat.Session, limit int) error {
+	var cutoff int64
+	err := tx.QueryRowContext(ctx, "SELECT version FROM session_turns WHERE session=? ORDER BY version DESC LIMIT 1 OFFSET ?", state.Name, limit).Scan(&cutoff)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	var through int64
+	err = tx.QueryRowContext(ctx, "SELECT through_version,turns,summary FROM session_summaries WHERE session=? AND through_version<=?", state.Name, cutoff).
+		Scan(&through, &state.Summary.Turns, &state.Summary.Text)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if through == cutoff {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT question,answer FROM session_turns
+		WHERE session=? AND version>? AND version<=? ORDER BY version`, state.Name, through, cutoff)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var question, answer string
+		if err := rows.Scan(&question, &answer); err != nil {
+			return err
+		}
+		state.Summary.Add(question, answer)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO session_summaries(session,through_version,turns,summary) VALUES (?,?,?,?)
+		ON CONFLICT(session) DO UPDATE SET through_version=excluded.through_version,turns=excluded.turns,summary=excluded.summary`,
+		state.Name, cutoff, state.Summary.Turns, state.Summary.Text)
+	return err
 }
 
 func readTurns(rows *sql.Rows) ([]chat.Turn, error) {
@@ -92,6 +141,9 @@ func (s *Store) SetSessionNote(ctx context.Context, state chat.Session, note str
 
 func (s *Store) ClearSession(ctx context.Context, state chat.Session) error {
 	return s.changeSession(ctx, state, "", func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM session_summaries WHERE session=?", state.Name); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, "DELETE FROM session_turns WHERE session=?", state.Name)
 		return err
 	})

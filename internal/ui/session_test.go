@@ -190,7 +190,7 @@ func TestNamedMemoryAcrossRestartAndProviders(t *testing.T) {
 	}
 	m.command("/cloud")
 	submit(t, m, "continue")
-	if len(messages) != 3 || messages[0].Content != "second detail" || messages[1].Content != "local reply" || !strings.Contains(messages[2].Content, "Use short replies.") || !strings.HasSuffix(messages[2].Content, "continue") {
+	if len(messages) != 3 || messages[0].Content != "second detail" || messages[1].Content != "local reply" || !strings.Contains(messages[2].Content, "User: first detail") || !strings.Contains(messages[2].Content, "Use short replies.") || !strings.HasSuffix(messages[2].Content, "continue") {
 		t.Fatal(messages)
 	}
 	if failed := submit(t, m, "simulate outage").result; failed.Record.Selected != "" || failed.Record.Error == "" {

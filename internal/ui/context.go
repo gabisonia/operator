@@ -25,9 +25,8 @@ func (m *Model) OpenSession(name string) error {
 			return err
 		}
 	}
-	m.history.Restore(state.Turns)
-	state.Turns = nil
-	m.session = state
+	m.history.Restore(state.Turns, state.Summary)
+	m.session = chat.Session{Name: state.Name, Version: state.Version, Note: state.Note}
 	m.lastContext = ""
 	return nil
 }
@@ -82,7 +81,7 @@ func (m *Model) contextCommand(command, arg string) tea.Cmd {
 			if arg == "-" {
 				note = ""
 			}
-			if _, err := m.history.Prompt("", note, m.engine.Config.ContextBytes); err != nil {
+			if _, _, err := m.history.Prompt("", note, m.engine.Config.ContextBytes); err != nil {
 				return printLine(err.Error())
 			}
 			if m.session.Name != "" {
@@ -125,6 +124,8 @@ func (m *Model) contextCommand(command, arg string) tea.Cmd {
 	status := fmt.Sprintf("Session %s · %d recent turns · %d pinned note bytes · %d-byte prompt budget", name, len(m.history.Messages())/2, len(m.session.Note), m.engine.Config.ContextBytes)
 	if m.lastContext != "" {
 		status += "\n" + m.lastContext
+	} else if s := m.history.Summary(); s.Turns > 0 {
+		status += fmt.Sprintf("\nRolling summary from %d older turns:\n%s", s.Turns, s.Text)
 	}
 	return printLine(status)
 }

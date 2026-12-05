@@ -44,6 +44,10 @@ func Open(path string) (*Store, error) {
             session TEXT NOT NULL, version INTEGER NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL,
             PRIMARY KEY(session, version))`)
 	}
+	if err == nil {
+		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS session_summaries (
+			session TEXT PRIMARY KEY, through_version INTEGER NOT NULL, turns INTEGER NOT NULL, summary TEXT NOT NULL)`)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err

@@ -3,7 +3,6 @@ package chat
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"time"
 )
@@ -14,36 +13,14 @@ type Message struct {
 }
 
 type History struct {
-	turns []Message
-	limit int
+	turns   []Message
+	limit   int
+	summary Summary
 }
 
 func NewHistory(limit int) *History { return &History{limit: limit} }
 
 func (h *History) Messages() []Message { return slices.Clone(h.turns) }
-
-// Prompt retains a contiguous suffix of whole turns. The current request and
-// explicitly pinned user note take precedence over older conversation.
-func (h *History) Prompt(query, note string, budget int) ([]Message, error) {
-	if note != "" {
-		query = "Pinned user note:\n" + note + "\n\nCurrent request:\n" + query
-	}
-	remaining := budget - len(query)
-	if remaining < 0 {
-		return nil, fmt.Errorf("current request and pinned note exceed the %d-byte context budget", budget)
-	}
-	start := len(h.turns)
-	for start >= 2 {
-		size := len(h.turns[start-2].Content) + len(h.turns[start-1].Content)
-		if size > remaining {
-			break
-		}
-		remaining -= size
-		start -= 2
-	}
-	messages := slices.Clone(h.turns[start:])
-	return append(messages, Message{"user", query}), nil
-}
 
 // Turn contains one accepted exchange.
 type Turn struct {
@@ -54,11 +31,13 @@ type Session struct {
 	Name    string
 	Version int64
 	Note    string
+	Summary Summary
 	Turns   []Message
 }
 
-func (h *History) Restore(turns []Message) {
+func (h *History) Restore(turns []Message, summary Summary) {
 	h.Clear()
+	h.summary = summary
 	for i := 0; i+1 < len(turns); i += 2 {
 		h.Commit(turns[i].Content, turns[i+1].Content)
 	}
@@ -67,11 +46,19 @@ func (h *History) Restore(turns []Message) {
 func (h *History) Commit(query, answer string) {
 	h.turns = append(h.turns, Message{"user", query}, Message{"assistant", answer})
 	if len(h.turns)/2 > h.limit {
+		if h.limit > 0 {
+			h.summary.Add(h.turns[0].Content, h.turns[1].Content)
+		}
 		h.turns = slices.Clone(h.turns[2:])
 	}
 }
 
-func (h *History) Clear() { h.turns = nil }
+func (h *History) Clear() {
+	h.turns = nil
+	h.summary = Summary{}
+}
+
+func (h *History) Summary() Summary { return h.summary }
 
 type Alternative struct {
 	Logprob *float64 `json:"logprob"`

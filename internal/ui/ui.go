@@ -178,15 +178,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, printLine(err.Error())
 				}
 			}
-			msgs, err := m.history.Prompt(line, m.session.Note, m.engine.Config.ContextBytes)
+			msgs, usage, err := m.history.Prompt(line, m.session.Note, m.engine.Config.ContextBytes)
 			if err != nil {
 				return m, printLine(err.Error())
 			}
-			size := 0
-			for _, msg := range msgs {
-				size += len(msg.Content)
+			m.lastContext = fmt.Sprintf("Last request used %d message-content bytes and %d recent turns.", usage.Bytes, usage.RecentTurns)
+			if s := usage.Summary; s.Turns > 0 {
+				m.lastContext += fmt.Sprintf("\nRolling summary from %d older turns (%d bytes sent):\n%s", s.Turns, len(s.Text), s.Text)
+			} else {
+				m.lastContext += "\nNo summary sent on this request."
 			}
-			m.lastContext = fmt.Sprintf("Last request used %d message-content bytes and %d earlier turns.", size, len(msgs)/2)
 			ctx, cancel := context.WithCancel(m.ctx)
 			m.cancel = cancel
 			mode, t := m.mode, m.threshold

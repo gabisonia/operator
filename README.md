@@ -98,9 +98,11 @@ Start a named session in the Aspire terminal with `/session trip`, or launch the
 Which cities would make a good first stop?
 ```
 
-Open `/session trip` on a later launch to continue. Each request prioritizes the current question and pinned note, then includes the newest complete exchanges that fit both `history_turns` (default 12) and `context_bytes` (default 12,000 UTF-8 content bytes). The byte cap is independent of model tokenization. Provider formatting and the evaluator's own review prompt use additional context. An oversized question or note produces a message before inference. Both models receive the same assembled conversation when routing switches.
+Open `/session trip` on a later launch to continue. Each request reserves space for your question and pinned note, then includes recent complete exchanges within `history_turns` (default 12) and `context_bytes` (default 12,000 UTF-8 content bytes). Provider formatting and evaluation use additional context. An oversized question or note produces a message before inference.
 
-Older accepted turns remain searchable with `/recall TEXT` inside their named session. Recall displays up to five matching exchanges with 500-character excerpts per message. Use `/note` to carry an important detail forward. Starting another session switches context immediately. A temporary conversation lasts until switching sessions or exiting.
+**Automatic compaction** runs locally when older exchanges exceed either limit. Operator extracts short, speaker-labeled passages from accepted turns and rolls them into a summary. For example, a delivery date from an earlier exchange can follow the conversation into a later cloud or local response. Compaction adds no model call. The summary holds up to 2,048 bytes and uses at most one third of the space left after your question and note. With very little space it is omitted for that request. Type `/context` to see the actual summary sent. Use `history_turns: 0` to exclude both past exchanges and their summary from prompts.
+
+Older accepted turns remain searchable with `/recall TEXT` inside their named session. Recall displays up to five matching exchanges with 500-character excerpts per message. Summaries are lossy. Use `/note` for details that should always be included. Starting another session switches context immediately. A temporary conversation lasts until switching sessions or exiting.
 
 ## Commands
 
@@ -116,7 +118,7 @@ Older accepted turns remain searchable with `/recall TEXT` inside their named se
 | `/note [TEXT]`, `/note -` | View, replace or clear the session's pinned user note. |
 | `/context`, `/recall TEXT` | Inspect memory usage or search the active named session's saved turns locally. |
 | `/history` | Show the active conversation and the last 20 persisted request records. |
-| `/clear` | Clear the active conversation, its pinned note and terminal view. In a named session this also clears its saved exchanges. |
+| `/clear` | Clear the active conversation, rolling summary, pinned note and terminal view. In a named session this also clears its saved exchanges. |
 | `/debug` | Toggle per-signal values, weights and detailed request metadata. |
 | `/exit` | End the session and print the summary. |
 

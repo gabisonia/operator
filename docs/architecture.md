@@ -23,7 +23,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    Q[Question, pinned note and bounded accepted history] --> M{Mode}
+    Q[Question, pinned note, recent turns and rolling summary] --> M{Mode}
     M -->|Auto or local| L[Generate buffered Ollama draft]
     M -->|Cloud only| C[Cloud Chat Completions]
     L -->|Success| V[Validate text and finish reason]
@@ -50,7 +50,9 @@ The UI submits one request at a time. The engine returns one final result; the c
 
 Operator assembles one provider-neutral transcript before routing. This keeps an accepted cloud answer available when the next turn returns to Ollama. The pinned SDK documents provider-specific session state, so Operator owns the shared conversation and passes explicit messages to each Agent Framework run. [Agent Framework Go session source](https://github.com/microsoft/agent-framework-go/blob/v0.3.1/agent/session.go)
 
-A named session stores its note and accepted question/answer pairs in SQLite. Before a request Operator reads a consistent snapshot of the latest configured number of turns. The byte budget drops older whole exchanges first. The pinned note is supplied at user priority alongside the current request. The full named transcript remains available for local substring search. A version check in the write transaction detects concurrent edits and clears. Reopen the session to reload after a conflict. Temporary sessions keep their transcript in process memory.
+A named session stores its note and accepted exchanges in SQLite. A transaction reads the recent window and updates a rolling summary through the last older turn’s version. Existing transcripts are summarized on first use. Later requests reuse the checkpoint and process newly displaced turns. Increasing the history window rebuilds the relevant prefix from the original transcript. Version checks on user writes protect concurrent edits and clears. Temporary sessions maintain the same summary in memory.
+
+Prompt assembly also compacts whole exchanges that exceed the current request’s byte budget. This extra compaction applies only to that request, so a shorter follow-up can use those turns verbatim. The summary takes up to one third of the space left after the question and pinned note. Each excerpt retains its source speaker. For long messages, selection favors sentences that share terms with the other side of the exchange and contain numeric details. Older excerpts expire as the summary fills. Local and cloud inference receive the same prompt. Named sessions keep the full transcript for local search.
 
 ## Components
 
