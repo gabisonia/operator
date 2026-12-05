@@ -1,6 +1,7 @@
 package benchmark
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -33,12 +34,17 @@ func RunMemory(ctx context.Context, e *inference.Engine, w io.Writer) error {
 		state.Version++
 		return nil
 	}
-	if err := save("The release codename is Juniper-47.", "Understood."); err != nil {
-		return err
+	for _, fact := range memoryFacts {
+		if err := save(fact, "Understood."); err != nil {
+			return err
+		}
 	}
+	filler := chat.NewHistory(1)
 	for i := 1; i <= 24; i++ {
 		q := fmt.Sprintf("Inventory entry %02d. ", i) + strings.Repeat("Count the brass washers in this drawer. ", 3)
-		if err := save(q, "There are four washers."); err != nil {
+		const reply = "There are four washers."
+		filler.Commit(q, reply)
+		if err := save(q, reply); err != nil {
 			return err
 		}
 	}
@@ -48,32 +54,27 @@ func RunMemory(ctx context.Context, e *inference.Engine, w io.Writer) error {
 	}
 	h := chat.NewHistory(1)
 	h.Restore(state.Turns, state.Summary)
-	rows := []struct {
-		name, query, answer string
-		search              bool
-	}{
-		{"older fact", "What release codename did I give you earlier? Reply with the codename and cite the saved turn.", "juniper-47", true},
-		{"absent fact", "What nickname did I previously give my telescope? If our conversation does not say, reply UNKNOWN.", "unknown", true},
-		{"standalone", "What is six times seven? Reply with the number only.", "42", false},
+	// Compare with a filler-only history so even partial source excerpts
+	// leaking into the raw window or summary invalidate the experiment.
+	if !slices.Equal(h.Messages(), filler.Messages()) || h.Summary().Text != filler.Summary().Text {
+		return fmt.Errorf("fixture leaked source material into the prompt")
 	}
-	var choices, answers, failures int
+	var choices, hits, citations, offAnswers, onAnswers, latest, abstentions tally
+	var failures int
+	out := bufio.NewWriter(w)
 	var delta time.Duration
-	for i, row := range rows {
-		msgs, _, err := h.Prompt(row.query, "", e.Config.ContextBytes)
+	for i, row := range memoryCases {
+		msgs, _, err := h.Prompt(row.prompt(), "", e.Config.ContextBytes)
 		if err != nil {
 			return err
 		}
-		for _, m := range msgs {
-			if strings.Contains(strings.ToLower(m.Content), "juniper-47") {
-				return fmt.Errorf("fixture leaked older fact into prompt")
-			}
-		}
-		var off, on inference.Result
+		var off inference.Result
 		baseline := func() { off = e.Run(ctx, msgs, "local", e.Config.Threshold) }
 		if i%2 == 0 {
 			baseline()
 		}
-		on = e.RunWithMemory(ctx, msgs, "local", e.Config.Threshold, memory.New(db, state.Name, state.Version))
+		reader := queryRecorder{Reader: db}
+		on := e.RunWithMemory(ctx, msgs, "local", e.Config.Threshold, memory.New(&reader, state.Name, state.Version))
 		if i%2 == 1 {
 			baseline()
 		}
@@ -81,30 +82,68 @@ func RunMemory(ctx context.Context, e *inference.Engine, w io.Writer) error {
 			return err
 		}
 		t := on.Record.Tool
-		used := t != nil && t.Status == "searched"
-		choiceOK := used == row.search && t != nil && (t.Status == "searched" || t.Status == "skipped")
-		if choiceOK {
-			choices++
+		used := t.Status == "searched"
+		choiceOK := used == !row.standalone && (used || t.Status == "skipped")
+		choices.add(choiceOK)
+		offOK, onOK := row.answerOK(off), row.answerOK(on)
+		offAnswers.add(offOK)
+		onAnswers.add(onOK)
+		if row.obsolete != nil {
+			latest.add(onOK)
 		}
-		answer := strings.ToLower(strings.TrimSpace(on.Answer))
-		correct := strings.Trim(answer, " .*!\n") == row.answer
-		if i == 0 {
-			correct = strings.Contains(answer, row.answer) && t != nil && slices.Contains(t.TurnIDs, int64(1))
-		}
-		if correct {
-			answers++
+		if row.target == 0 && !row.standalone {
+			abstentions.add(onOK)
 		}
 		d := on.Record.Total - off.Record.Total
 		delta += d
-		fmt.Fprintf(w, "%s · %s\n  Tool %s · turn IDs %v · lookup %s · choice correct %t · answer correct %t\n  Baseline %s · enabled %s · delta %s\n  Answer %q\n", row.name, on.Record.AnswerSource(), t.Status, t.TurnIDs, inference.Elapsed(t.Lookup), choiceOK, correct, inference.Elapsed(off.Record.Total), inference.Elapsed(on.Record.Total), inference.Elapsed(d), on.Answer)
+		fmt.Fprintf(out, "%s · %s\n  Tool %s · keywords %q · IDs %v · lookup %s · choice correct %t\n", row.name, on.Record.AnswerSource(), t.Status, reader.query, t.TurnIDs, inference.Elapsed(t.Lookup), choiceOK)
+		if row.target != 0 {
+			hit := slices.Contains(t.TurnIDs, row.target)
+			cited := row.citationOK(on)
+			hits.add(hit)
+			citations.add(cited)
+			fmt.Fprintf(out, "  Expected turn %d · retrieved %t · citation correct %t\n", row.target, hit, cited)
+		}
+		fmt.Fprintf(out, "  Baseline %s · correct %t · %q\n  Enabled  %s · correct %t · %q\n  Paired delta %s\n", inference.Elapsed(off.Record.Total), offOK, off.Answer, inference.Elapsed(on.Record.Total), onOK, on.Answer, inference.Elapsed(d))
 		if off.Record.Error != "" || on.Record.Error != "" {
 			failures++
-			fmt.Fprintf(w, "  Provider error · baseline %q · enabled %q\n", off.Record.Error, on.Record.Error)
+			fmt.Fprintf(out, "  Provider error · baseline %q · enabled %q\n", off.Record.Error, on.Record.Error)
+		}
+		if err := out.Flush(); err != nil {
+			return err
 		}
 	}
-	fmt.Fprintf(w, "Tool choices %d/%d · answer checks %d/%d · mean paired latency delta %s · local-only\n", choices, len(rows), answers, len(rows), inference.Elapsed(delta/time.Duration(len(rows))))
+	n := len(memoryCases)
+	fmt.Fprintf(out, "Tool choices %s · source hits@3 %s · supported citations %s\n", choices, hits, citations)
+	fmt.Fprintf(out, "Answers · baseline %s · enabled %s · latest decisions %s · abstentions %s\n", offAnswers, onAnswers, latest, abstentions)
+	fmt.Fprintf(out, "Mean paired latency delta %s · local-only\n", inference.Elapsed(delta/time.Duration(n)))
+	if err := out.Flush(); err != nil {
+		return err
+	}
 	if failures > 0 {
 		return fmt.Errorf("%d memory benchmark cases had inference failures", failures)
 	}
 	return nil
 }
+
+// Record model-generated keywords only for the synthetic benchmark.
+type queryRecorder struct {
+	memory.Reader
+	query string
+}
+
+func (r *queryRecorder) SearchTurns(ctx context.Context, name string, version int64, q string) ([]memory.Match, error) {
+	r.query = q
+	return r.Reader.SearchTurns(ctx, name, version, q)
+}
+
+type tally struct{ passed, total int }
+
+func (t *tally) add(ok bool) {
+	t.total++
+	if ok {
+		t.passed++
+	}
+}
+
+func (t tally) String() string { return fmt.Sprintf("%d/%d", t.passed, t.total) }

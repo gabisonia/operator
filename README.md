@@ -110,16 +110,25 @@ In a named chat, ask a question such as *“Why did we reschedule the release?�
 
 The **Execution** section shows the tool decision, matched turn IDs, database lookup time and the model call that requested it. The answer header identifies the model that delivered the reply. Tool arguments and retrieved text stay out of inference metadata.
 
-Run `go run ./cmd/operator benchmark-memory -config operator.yaml` to compare tool-enabled and baseline runs on your configured local model. The benchmark uses an isolated in-memory database with three cases: a fact outside the recent window and summary, an absent fact, and standalone arithmetic. Each case reports the model’s choice, answer check, end-to-end latency in both runs, and their difference. It makes six local turns and uses the configured evaluators.
+### Benchmarking memory recall
 
-One local run with JetBrains Mellum2.1-12B-A2.5B-Instruct Q4_K_M and the validation evaluator produced the following results. Each latency is one observation.
+Run `go run ./cmd/operator benchmark-memory` with Ollama available, or pass `-config <path>` to select a model and endpoint. The command runs nine questions twice each, alternating which version goes first. Both runs use the same recent messages, rolling summary and configured evaluators. Only one run in each pair offers `search_memory`. Source facts, superseded decisions and distractors reside in an isolated SQLite session, outside the visible model context.
 
-| Case | Memory action | Answer | Baseline | Tool enabled |
-| --- | --- | --- | ---: | ---: |
-| Release codename outside model context | Found turn 1 | Juniper-47, with turn ID | 1.895 s | 2.912 s |
-| Telescope nickname absent from the session | Searched, zero matches | UNKNOWN | 0.715 s | 2.052 s |
-| Six times seven | Skipped search | 42 | 0.716 s | 0.735 s |
+For each question the report prints the generated search terms, retrieved turn IDs, lookup time, both answers, and the end-to-end latency difference. **Source hits@3** counts answerable recall questions whose expected turn reached the model in the three available result slots. **Supported citations** counts answers that cited that retrieved ID in the requested `[turn N]` format. Answer checks score the response text independently using fixture-specific patterns. Correction cases ask for only the latest value. Missing-fact cases expect `UNKNOWN`, including when a related turn was retrieved.
 
+Three consecutive local runs of JetBrains Mellum2.1-12B-A2.5B-Instruct Q4_K_M with the validation evaluator produced the same quality scores. The table pools three passes over the same nine synthetic questions.
+
+| Measure | Result |
+| --- | ---: |
+| Correct tool choice | 27/27 |
+| Expected source turn retrieved / correctly cited | 12/18 each |
+| Answer checks passed, baseline / tool enabled | 9/27 / 21/27 |
+| Latest decision used | 6/6 |
+| Missing fact answered with `UNKNOWN` | 6/6 |
+| Paraphrased questions that retrieved the source | 0/6 |
+| Mean added end-to-end latency across all questions | 0.77 s |
+
+Mellum found the supplier’s missed shipment for “Why did we postpone the launch?” For “Why did we push back the release?” it searched for `release` and retrieved the codename instead. Likewise, `duplicate front door` missed the saved phrase “spare key.” These two cases give a local semantic retriever a concrete target for comparison against keyword search.
 
 ## Commands
 
