@@ -4,12 +4,12 @@ Operator implements a **local-first hybrid inference cascade**. The first stage 
 
 ## Local runtime
 
-The Go AppHost defines the runtime graph. Ollama runs in Docker with a named volume for model weights. The model resource provisions the name read from Operator’s YAML. Both Go resources wait for that model and receive the allocated Ollama endpoint. The AppHost registers the OpenAI-compatible endpoint as an external service. Both Go resources receive its base URL, and cloud access is optional. The chat and benchmark start on request. The chat runs in a pseudo-terminal accessible from the Aspire dashboard. SQLite runs inside the CLI process and stores its database on the host.
+The Go AppHost defines the runtime graph. The `local.hosting` setting selects a Docker container with a named model volume or a native Ollama process with a host model directory. The model resource provisions the name read from Operator’s YAML. Both Go resources wait for that model and receive the allocated Ollama endpoint. The AppHost registers the OpenAI-compatible endpoint as an external service. Both Go resources receive its base URL, and cloud access is optional. The chat and benchmark start on request. The chat runs in a pseudo-terminal accessible from the Aspire dashboard. SQLite runs inside the CLI process and stores its database on the host.
 
 ```mermaid
 flowchart LR
-    Host[Go AppHost] --> Ollama[Ollama container]
-    Ollama --- Volume[(Model volume)]
+    Host[Go AppHost] --> Ollama[Docker or native Ollama]
+    Ollama --- Volume[(Model weights)]
     Ollama --> Model[Configured model ready]
     Model --> Chat[Go chat terminal]
     Model --> Bench[On-demand Go benchmark]

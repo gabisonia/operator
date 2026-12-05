@@ -12,7 +12,7 @@ The experiment asks **how often can the local model handle a turn, and what late
 
 ## Run with Aspire
 
-Install Go 1.26+, the Aspire 17.0.1 CLI and a Docker-compatible container runtime. Start the container runtime, then run this command from the repository root. [Go downloads](https://go.dev/dl/) · [Aspire installation](https://aspire.dev/get-started/install-cli/)
+Install Go 1.26+ and the Aspire 17.0.1 CLI. The default Docker profile requires a running Docker-compatible container runtime. For native Ollama, configure the executable as described below. Start the AppHost from the repository root. [Go downloads](https://go.dev/dl/) · [Aspire installation](https://aspire.dev/get-started/install-cli/)
 
 ```sh
 aspire start
@@ -24,7 +24,15 @@ Open the dashboard URL printed by `aspire start`.
 2. Select the **operator** resource, then open its **Terminal** tab.
 3. Type a question and press Enter. Use `/exit` to end the chat.
 
-The AppHost starts Ollama in Docker and provisions the configured model in the `operator-ollama-models` volume. Operator waits for the model before opening the chat prompt. Later launches reuse the cached weights. To start and attach from a shell, run `aspire resource operator start` followed by `aspire terminal attach operator`. [Aspire resource terminals](https://aspire.dev/dashboard/terminals/)
+By default the AppHost starts Ollama in Docker and provisions the configured model in the `operator-ollama-models` volume. Operator waits for the model before opening the chat prompt. Later launches reuse the cached weights. To start and attach from a shell, run `aspire resource operator start` followed by `aspire terminal attach operator`. [Aspire resource terminals](https://aspire.dev/dashboard/terminals/)
+
+To use the Apple GPU on a Mac, install native Ollama, make the `ollama` executable available on the AppHost's `PATH`, and set the following in the root `operator.yaml`. Restart the AppHost to apply the change. Aspire starts `ollama serve` and provisions the chosen model. Its native server needs port 11434 available, so quit any separately running Ollama server first. Native Ollama uses its host model store, which can be selected by setting `OLLAMA_MODELS` before launching Aspire. The default `local.hosting: docker` uses the named Docker volume. [Ollama on macOS](https://docs.ollama.com/macos)
+
+```yaml
+local:
+  hosting: native
+  model: llama3.2:3b
+```
 
 For cloud escalation, run `aspire secret set OPENAI_API_KEY` and enter the key at the prompt, or set the environment variable named by `cloud.key_env` before starting Aspire. If the AppHost is already running, restart it to apply the credential. The AppHost passes the secret to Operator at launch. You can also start without a key and type `/local` before your first question. The default cloud model is `gpt-5.4-mini`. Automatic and cloud-only modes send the current query and retained conversation to the cloud when they use it.
 
@@ -69,7 +77,7 @@ threshold: 0.75
 history_turns: 8
 ```
 
-- **Residency.** In local and auto modes, startup sends an empty generate request. Every Ollama request renews `keep_alive`. The default `"-1"` requests indefinite residency. Use a positive duration such as `30m` to allow idle unloading. Aspire keeps the model files in the named Docker volume across AppHost restarts. A preload error is displayed, and the next local request tries the model again. [Ollama FAQ](https://docs.ollama.com/faq)
+- **Residency.** In local and auto modes, startup sends an empty generate request. Every Ollama request renews `keep_alive`. The default `"-1"` requests indefinite residency. Use a positive duration such as `30m` to allow idle unloading. Model files persist in the named Docker volume or the native host model directory across AppHost restarts. A preload error is displayed, and the next local request tries the model again. [Ollama FAQ](https://docs.ollama.com/faq)
 - **Cloud endpoint.** Supply a Chat Completions API base URL, including any required `/v1` prefix. Set `cloud.key_env` to the variable containing the API key. Use an empty variable name for an endpoint that permits anonymous access.
 - **Evaluation.** Configure strategy names and weights in `strategies`. Validation runs first. For example, a procedure that tells the reader to use an undefined numbered step escalates in automatic mode. When self-evaluation is enabled, a failed or uncertain review also escalates, even if the token scores are high. A list in your configuration replaces the default strategy list. Removing `self` avoids the second local model call.
 - **Pricing.** Set input and output USD rates per million tokens under the configured cloud model name. The example uses standard text-token rates for its default model. Estimates apply the configured input rate to all prompt tokens. Discounts and provider-specific billing adjustments can change the invoice. [OpenAI model pricing](https://developers.openai.com/api/docs/models/gpt-5.4-mini)

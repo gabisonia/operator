@@ -30,9 +30,17 @@ func run() error {
 		return err
 	}
 
-	ollama := builder.AddOllama("ollama").WithDataVolume(aspire.DataVolumeName("operator-ollama-models"))
-	model := ollama.AddNamedModel("local-model", c.Local.Model)
-	endpoint := ollama.GetEndpoint("http")
+	var model aspire.OllamaModelResource
+	var endpoint aspire.EndpointReference
+	if c.Local.Hosting == "native" {
+		ollama := builder.AddOllamaLocal("ollama")
+		model = ollama.AddNamedModel("local-model", c.Local.Model)
+		endpoint = ollama.GetEndpoint("http")
+	} else {
+		ollama := builder.AddOllama("ollama").WithDataVolume(aspire.DataVolumeName("operator-ollama-models"))
+		model = ollama.AddNamedModel("local-model", c.Local.Model)
+		endpoint = ollama.GetEndpoint("http")
+	}
 	cloud := builder.AddExternalService("cloud", c.Cloud.Endpoint)
 	var key aspire.ParameterResource
 	if c.Cloud.KeyEnv != "" {

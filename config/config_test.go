@@ -11,7 +11,7 @@ func TestLoad(t *testing.T) {
 	t.Setenv("OPERATOR_OLLAMA_ENDPOINT", "")
 	t.Setenv("OPERATOR_CLOUD_ENDPOINT", "")
 	c, e := Load("")
-	if e != nil || c.Mode != "auto" || c.Local.KeepAlive != "-1" {
+	if e != nil || c.Mode != "auto" || c.Local.KeepAlive != "-1" || c.Local.Hosting != "docker" {
 		t.Fatal(c, e)
 	}
 	p := filepath.Join(t.TempDir(), "operator.yaml")
@@ -22,8 +22,11 @@ func TestLoad(t *testing.T) {
 		}
 		return Load(p)
 	}
-	c, e = load("local: {timeout: 3s}\nstrategies: [{name: validation, weight: 1}]\npricing: {small: {input: 1, output: 2}}")
-	if e != nil || len(c.Strategies) != 1 || c.Local.Timeout != 3*time.Second || c.Local.Model == "" {
+	if _, err := load("local: {hosting: other}"); err == nil {
+		t.Fatal("accepted an unknown Ollama hosting mode")
+	}
+	c, e = load("local: {hosting: native, timeout: 3s}\nstrategies: [{name: validation, weight: 1}]\npricing: {small: {input: 1, output: 2}}")
+	if e != nil || len(c.Strategies) != 1 || c.Local.Timeout != 3*time.Second || c.Local.Model == "" || c.Local.Hosting != "native" {
 		t.Fatal(c, e)
 	}
 	for _, s := range []string{"threshold: .nan", "threshold: 1.1", "mode: hybrid", "local: {endpoint: file:///a}", "cloud: {api_key: secret}", "local: {keep_alive: 0}", "cloud: {timeout: -2s}", "strategies: [{name: self, weight: 1}]", "strategies: [{name: validation, weight: 0}]", "strategies: [{name: validation, weight: 1}, {name: validation, weight: 1}]", "history_turns: -1", "pricing: {small: {input: 0}}", "mode: auto\n---\nmode: local"} {

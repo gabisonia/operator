@@ -1,5 +1,6 @@
 mode: auto
 local:
+  hosting: docker # Aspire can also launch a native Ollama executable.
   endpoint: http://localhost:11434
   model: llama3.2:3b
   keep_alive: "-1"

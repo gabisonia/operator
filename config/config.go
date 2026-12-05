@@ -21,6 +21,7 @@ import (
 var defaults []byte
 
 type Local struct {
+	Hosting   string
 	Endpoint  string
 	Model     string
 	KeepAlive string `yaml:"keep_alive"`
@@ -103,6 +104,9 @@ func endpoint(s string) bool {
 }
 
 func (c Config) Validate() error {
+	if c.Local.Hosting != "docker" && c.Local.Hosting != "native" {
+		return errors.New("local.hosting must be docker or native")
+	}
 	if c.Mode != "local" && c.Mode != "cloud" && c.Mode != "auto" {
 		return errors.New("mode must be auto, local or cloud")
 	}
