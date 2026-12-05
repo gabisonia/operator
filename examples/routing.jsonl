@@ -1,0 +1,5 @@
+{"prompt":"What is 8 multiplied by 7? Answer with just the number.","expected_escalation":false}
+{"prompt":"Write a two-line poem about a rainy window.","expected_escalation":false}
+{"prompt":"Give a short explanation of why seasons occur on Earth.","expected_escalation":false}
+{"prompt":"A study reports only the sample mean, 12.3. Give the exact numerical 95% confidence interval and justify its width.","expected_escalation":true}
+{"prompt":"Give a rigorous proof or counterexample: every continuous surjection from a compact Hausdorff space onto a Hausdorff space is a quotient map.","expected_escalation":true}

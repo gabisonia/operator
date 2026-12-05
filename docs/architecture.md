@@ -1,0 +1,102 @@
+# Architecture under test
+
+Operator implements a **local-first hybrid inference cascade**. The first stage is a resident local model, the second is a cloud model, and an application-level quality gate decides whether to use the second stage. A successful local turn saves a cloud call. An escalated turn pays the latency of the local draft and its evaluation before cloud inference begins. Manual modes let an operator exercise each path independently.
+
+## Local runtime
+
+The Go AppHost defines the runtime graph. Ollama runs in Docker with a named volume for model weights. The model resource provisions the name read from Operator’s YAML. Both Go resources wait for that model and receive the allocated Ollama endpoint. The AppHost registers the OpenAI-compatible endpoint as an external service. Both Go resources receive its base URL, and cloud access is optional. The chat and benchmark start on request. The chat runs in a pseudo-terminal accessible from the Aspire dashboard. SQLite runs inside the CLI process and stores its database on the host.
+
+```mermaid
+flowchart LR
+    Host[Go AppHost] --> Ollama[Ollama container]
+    Ollama --- Volume[(Model volume)]
+    Ollama --> Model[Configured model ready]
+    Model --> Chat[Go chat terminal]
+    Model --> Bench[On-demand Go benchmark]
+    Chat -->|Escalation| Cloud[External cloud API]
+    Bench -->|Escalation| Cloud
+    Chat --> Dashboard[Aspire dashboard traces]
+    Bench --> Dashboard
+```
+
+## Request lifecycle
+
+```mermaid
+flowchart TD
+    Q[Question and accepted history] --> M{Mode}
+    M -->|Auto or local| L[Generate buffered Ollama draft]
+    M -->|Cloud only| C[Cloud Chat Completions]
+    L -->|Success| V[Validate text and finish reason]
+    V -->|Pass| E[Evaluate available signals]
+    E --> S[Compute composite score]
+    S --> R{Route by mode and threshold}
+    V -->|Fail| F{Auto mode?}
+    L -->|Provider error| F
+    F -->|Yes| C
+    F -->|No| X[Return failure]
+    R -->|Accept or local only| A[Deliver local answer]
+    R -->|Escalate| C
+    C -->|Success| B[Deliver cloud answer]
+    C -->|Error| X
+    A --> H[Commit accepted turn]
+    B --> H
+    H --> T[Update session summary]
+    X --> T
+```
+
+The UI submits one request at a time. The engine returns one final result; the completion action records its metadata in SQLite and the UI commits a successful answer to its bounded conversation. A write error is visible alongside the result. Cancellation propagates through HTTP requests and prevents a canceled local call from starting a cloud fallback. Failed turns, the self-evaluation prompt and rejected drafts stay outside the conversation.
+
+## Components
+
+```mermaid
+flowchart LR
+    UI[Bubble Tea and Lip Gloss] --> H[Conversation window]
+    UI --> E[Inference engine]
+    BM[JSONL benchmark] --> E
+    E --> P[Provider interface]
+    E --> EV[Evaluation pipeline]
+    EV -->|Local self-evaluation| P
+    EV --> SC[Composite scorer]
+    E --> RT[Routing policy]
+    P --> AF[Microsoft Agent Framework]
+    AF --> O[Ollama native adapter]
+    AF --> C[OpenAI Chat Completions adapter]
+    UI --> DB[(SQLite metadata)]
+    E --> OT[OpenTelemetry spans]
+```
+
+| Package | Responsibility |
+| --- | --- |
+| `cmd/operator` | Loads YAML, composes providers and evaluator, preloads Ollama, starts chat or benchmark. |
+| `internal/chat` | Shared provider contract, optional token evidence and bounded user/assistant pairs. |
+| `internal/provider` | Maps conversation messages into framework messages, collects responses and extracts only reported metrics. |
+| `internal/evaluation` | Runs independent strategies and injects the scoring function. A trained classifier can replace `Pipeline.Score` using the same signals and missingness information. |
+| `internal/routing` | Pure decision function of mode, threshold, evaluation and local error. |
+| `internal/inference` | Executes each phase, measures duration and accounts for usage and estimated cost. |
+| `internal/persistence` | Inserts one metadata row per interactive request and retrieves recent rows across sessions. |
+| `internal/ui`, `internal/benchmark` | Interactive and labeled-dataset entry points into the same engine. |
+| `config`, `internal/telemetry` | Validated YAML defaults, structured logging and optional file-exported OpenTelemetry traces. |
+
+## Agent Framework integration
+
+The implementation pins Microsoft Agent Framework for Go v0.3.1. For Ollama, `agent.New` wraps a native HTTP provider via `agent.ProviderConfig.Run`. That provider yields an `agent.ResponseUpdate` containing the text and native response. The cloud adapter uses `openaiprovider.NewChatCompletionsAgent` with the configured base URL. Both paths invoke `Agent.Run` with `agent.Stream(false)` and collect the response with `Collect()`. Operator owns the accepted transcript so it can make the commit decision after routing. [Agent implementation](https://github.com/microsoft/agent-framework-go/blob/v0.3.1/agent/agent.go) · [Response stream](https://github.com/microsoft/agent-framework-go/blob/v0.3.1/agent/response.go) · [Chat Completions adapter](https://github.com/microsoft/agent-framework-go/blob/v0.3.1/provider/openaiprovider/chat.go)
+
+Startup uses Ollama’s empty `/api/generate` request. Native `/api/chat` exposes keep-alive, completion status, token counts, evaluation time and optional output-token log probabilities. When enabled strategies need them, the adapter asks for five alternatives per generated position. It retries once without that option if Ollama explicitly rejects log probabilities. Both attempts share a deadline. [Ollama chat contract](https://docs.ollama.com/api/chat) · [Ollama residency](https://docs.ollama.com/faq)
+
+## Evaluation and routing
+
+| Signal | Implementation and interpretation |
+| --- | --- |
+| Validation | Empty text or an explicit finish reason other than `stop` vetoes the draft. For prose procedures with multiple numbered step headings, a reference such as “from Step 4” triggers review if the draft never defines that step. A short answer can pass. Validation has zero numerical weight by default. |
+| Log probability | Exponentiate the mean natural log probability of the emitted tokens. A high value indicates the model readily predicted those tokens. |
+| Entropy | At each position, use the reported top-k probabilities and one bucket containing their remaining mass. Compute Shannon entropy divided by `ln(k+1)`. The score is one minus the mean normalized entropy. Grouping the tail loses information about uncertainty within that tail. |
+| Self-evaluation | A separate local call checks the candidate against the request and returns a concrete check, a verdict and a routing score. The Ollama judge uses a JSON schema, temperature zero and a 192-token output limit. An incorrect or uncertain verdict, an unavailable judge or an incomplete review sends automatic mode to the cloud. The same model can still endorse an erroneous answer. |
+| Composite | Sum each available value times its weight and divide by the sum of available positive weights. The default positive weights are 0.25 for log probability, 0.15 for entropy and 0.60 for self-evaluation. |
+
+Missing token evidence contributes neither a value nor a weight. An explicit review failure takes precedence over the composite score. For example, if both token strategies are unavailable, a valid self-evaluation of 0.65 yields a composite of 0.65. At the default 0.70 threshold that draft escalates. Equality accepts. Automatic mode also escalates when all weighted signals are unavailable, validation fails or the local provider errors. Local-only mode can return a valid draft below threshold, and it reports an error when local inference or validation fails. Cloud-only mode skips both local stages.
+
+## Reading the measurements
+
+All phase timings use the Go monotonic clock around the relevant work. Total latency covers the engine turn through its final decision and response, excluding preload, SQLite and terminal rendering. Ollama and cloud token counts are recorded per call, with local judge counts attributed to evaluation. Estimated cloud cost uses the configured model’s input and output rates and the provider’s token counts.
+
+The session’s local and cloud percentages count delivered answers divided by submitted requests. Failures account for the remainder. Escalation rate divides automatic escalations by automatic requests, including unsuccessful cloud attempts. The benchmark uses the same routing engine and treats escalation as the positive class. To investigate the trade-off, vary the threshold and compare precision, recall, local acceptance, average latency and estimated cost. The labels define the desired route for the chosen workload; verifying the correctness of a final answer requires answer-level labels.

@@ -1,0 +1,129 @@
+# Operator
+
+Operator is a playground for testing when a local model can answer a question and when a second attempt in the cloud is worth the extra time and cost.
+
+Operator is a general-purpose terminal chatbot for Windows, macOS, and Linux. It keeps a local Ollama model warm, evaluates its answer, and calls an OpenAI-compatible cloud model when the local answer needs a second attempt. Both providers run through Microsoft Agent Framework for Go.
+
+## What architecture are we testing?
+
+Operator tests a **local-first, two-stage model cascade**. The routing decision happens *after* the local model answers. For example, if a local draft ends at its output limit, validation triggers a cloud request even if the generated tokens had high probabilities. The cloud receives the original question and accepted conversation history. The user sees one answer, and that answer becomes the context for the next turn.
+
+The experiment asks **how often can the local model handle a turn, and what latency and cloud cost buy a useful escalation?** Raising the threshold makes it harder to accept a local draft. The benchmark measures that trade-off against examples labeled by the reviewer. A score of 0.8 is a routing signal on a 0–1 scale. Establishing factual accuracy requires a separate evaluation of the answers. [Architecture and scoring details](docs/architecture.md)
+
+## Run with Aspire
+
+Install Go 1.26+, the Aspire 17.0.1 CLI and a Docker-compatible container runtime. Start the container runtime, then run this command from the repository root. [Go downloads](https://go.dev/dl/) · [Aspire installation](https://aspire.dev/get-started/install-cli/)
+
+```sh
+aspire start
+```
+
+Open the dashboard URL printed by `aspire start`.
+
+1. In **All resources**, find **operator** and select **Start** (the play button).
+2. Select the **operator** resource, then open its **Terminal** tab.
+3. Type a question and press Enter. Use `/exit` to end the chat.
+
+The AppHost starts Ollama in Docker and provisions the configured model in the `operator-ollama-models` volume. Operator waits for the model before opening the chat prompt. Later launches reuse the cached weights. To start and attach from a shell, run `aspire resource operator start` followed by `aspire terminal attach operator`. [Aspire resource terminals](https://aspire.dev/dashboard/terminals/)
+
+For cloud escalation, run `aspire secret set OPENAI_API_KEY` and enter the key at the prompt, or set the environment variable named by `cloud.key_env` before starting Aspire. If the AppHost is already running, restart it to apply the credential. The AppHost passes the secret to Operator at launch. You can also start without a key and type `/local` before your first question. The default cloud model is `gpt-5.4-mini`. Automatic and cloud-only modes send the current query and retained conversation to the cloud when they use it.
+
+```sh
+aspire describe
+aspire logs local-model
+aspire stop
+```
+
+### Inside the Aspire dashboard
+
+The resource list shows Ollama, the local model, Operator, the external cloud endpoint and the on-demand benchmark.
+
+![Aspire resource list showing Ollama and the local model running, Operator running, and the benchmark waiting to start](docs/images/aspire-resources.png)
+
+In the terminal below, Operator answered a multiplication question locally. The footer shows the routing decision, evaluation time and token counts for that turn.
+
+![Operator answering 17 times 3 with 51 in the Aspire terminal, followed by the local routing decision and timings](docs/images/aspire-terminal.png)
+
+### Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| `aspire.config.json` | Root entry point, pinned hosting packages and dashboard profile. |
+| `aspire-apphost/` | Go AppHost module defining Ollama, model provisioning, the external cloud API, the chat terminal and the on-demand benchmark. Aspire regenerates its SDK with `aspire restore`. |
+| `cmd/operator/` and `internal/` | Go CLI and inference implementation. |
+| `config/` | YAML defaults, validation and loading shared by the CLI and AppHost. |
+| `examples/` and `docs/` | Benchmark data and architecture documentation. |
+
+## Configuration
+
+Copy [the example YAML](config/example.yaml) to `operator.yaml` at the repository root. Restart Aspire after changing the local model so it can provision the new weights. Standalone runs also accept `-config path/to/file.yaml`. With no file, the CLI uses the embedded example. Partial files override defaults. Unknown fields and invalid weights or thresholds produce a startup error. Paths in the configuration resolve against the working directory.
+
+```yaml
+mode: local
+local:
+  model: llama3.2:3b
+  endpoint: http://localhost:11434
+  keep_alive: "-1"
+  timeout: 90s
+threshold: 0.75
+history_turns: 8
+```
+
+- **Residency.** In local and auto modes, startup sends an empty generate request. Every Ollama request renews `keep_alive`. The default `"-1"` requests indefinite residency. Use a positive duration such as `30m` to allow idle unloading. Aspire keeps the model files in the named Docker volume across AppHost restarts. A preload error is displayed, and the next local request tries the model again. [Ollama FAQ](https://docs.ollama.com/faq)
+- **Cloud endpoint.** Supply a Chat Completions API base URL, including any required `/v1` prefix. Set `cloud.key_env` to the variable containing the API key. Use an empty variable name for an endpoint that permits anonymous access.
+- **Evaluation.** Configure strategy names and weights in `strategies`. Validation runs first. For example, a procedure that tells the reader to use an undefined numbered step escalates in automatic mode. When self-evaluation is enabled, a failed or uncertain review also escalates, even if the token scores are high. A list in your configuration replaces the default strategy list. Removing `self` avoids the second local model call.
+- **Pricing.** Set input and output USD rates per million tokens under the configured cloud model name. The example uses standard text-token rates for its default model. Estimates apply the configured input rate to all prompt tokens. Discounts and provider-specific billing adjustments can change the invoice. [OpenAI model pricing](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
+- **Storage.** Accepted conversation turns stay in memory for the session. SQLite stores inference metadata across launches. The default location is `operator/history.sqlite3` under Go’s OS-specific user configuration directory. Set `database` to choose a path.
+- **Observability.** Set `logging.file` and `logging.level` for JSON lifecycle logs. Set `telemetry.trace_file` to write OpenTelemetry JSON spans. Under Aspire, spans also go to the dashboard via OTLP/gRPC. Both file outputs are disabled by default. Prompt and answer text stay out of the application’s metadata fields.
+
+## Commands
+
+| Command | Effect |
+| --- | --- |
+| `/help` | Show available commands. |
+| `/stats` | Show session usage, escalations, failures, latency and estimated cost. |
+| `/models` | Show configured provider endpoints and model names. |
+| `/local`, `/cloud`, `/auto` | Change the route for subsequent requests. |
+| `/threshold [value]` | Inspect or change the session threshold in the range 0–1. |
+| `/history` | Show the active conversation and the last 20 persisted request records. |
+| `/clear` | Clear current conversation context and the terminal view. |
+| `/debug` | Toggle per-signal values, weights and detailed request metadata. |
+| `/exit` | End the session and print the summary. |
+
+Ctrl+C cancels an active request. At the prompt it exits. Mode and threshold changes last for the session. Each completed turn reports the selected provider and model, the gate decision, measured phase durations and available token metrics. For Ollama, tokens per second uses reported generation time when available. End-to-end throughput uses output tokens divided by measured call duration and is labeled separately.
+
+## Benchmark the cascade
+
+With the AppHost running, start the on-demand benchmark and read its report.
+
+```sh
+aspire resource benchmark start
+aspire logs benchmark --follow
+```
+
+The Aspire resource uses `examples/routing.jsonl`. To run a different dataset directly, set `OPERATOR_OLLAMA_ENDPOINT` to the Ollama URL shown by `aspire describe`, then run `go run ./cmd/operator benchmark -dataset path/to/rows.jsonl`.
+
+The benchmark uses the configured **live providers** in automatic mode and can incur cloud charges. Each JSON line is an independent turn with a `prompt` and a boolean `expected_escalation`. A positive label means the reviewer wants cloud escalation. The [five example rows](examples/routing.jsonl) illustrate the format. For meaningful results, review drafts from your chosen local model, label a representative held-out dataset, and compare thresholds on the same rows.
+
+| Metric | Definition |
+| --- | --- |
+| Precision | Expected escalations among the requests actually escalated. |
+| Recall | Actual escalations among requests labeled for escalation. |
+| Local acceptance | Requests answered locally divided by all requests. |
+| Average latency | Mean elapsed time for local inference, evaluation, routing and any cloud call. Startup preload is excluded. |
+| Estimated cost | Sum of priced cloud calls. Calls with missing usage or pricing are counted separately. |
+
+The report includes the confusion matrix, local provider failures and unanswered requests. A cloud failure still counts as an escalation decision. An undefined ratio displays as `n/a`. Provider failures produce a nonzero exit status so an outage is visible in automated runs.
+
+## Verify
+
+```sh
+aspire restore
+gofmt -l cmd config internal aspire-apphost/apphost.go
+go vet ./...
+go build ./...
+go test ./...
+go -C aspire-apphost test ./...
+```
+
+The tests use scripted providers, loopback HTTP servers and temporary SQLite databases. They exercise the actual SDK adapter, routing policy, benchmark, conversation transitions and failure handling without model credentials.

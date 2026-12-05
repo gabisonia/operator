@@ -1,0 +1,163 @@
+package provider
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"iter"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/microsoft/agent-framework-go/agent"
+	"github.com/microsoft/agent-framework-go/message"
+
+	"operator/config"
+	"operator/internal/chat"
+)
+
+type Ollama struct {
+	config   config.Local
+	http     *http.Client
+	agent    *agent.Agent
+	logprobs bool
+	judge    bool
+}
+
+func NewOllama(c config.Local, logprobs bool) *Ollama {
+	p := &Ollama{config: c, http: &http.Client{Timeout: c.Timeout}, logprobs: logprobs}
+	p.agent = agent.New(agent.ProviderConfig{ProviderName: "ollama", Run: p.invoke}, agent.Config{})
+	return p
+}
+
+const reviewFormat = `{
+ "type":"object",
+ "properties":{
+  "check":{"type":"string","minLength":1,"maxLength":180},
+  "verdict":{"type":"string","enum":["supported","incorrect","uncertain"]},
+  "score":{"type":"number","minimum":0,"maximum":1}
+ },
+ "required":["check","verdict","score"],"additionalProperties":false
+}`
+
+// NewOllamaJudge requests reproducible JSON reviews without collecting token evidence for the review itself.
+func NewOllamaJudge(c config.Local) *Ollama {
+	p := NewOllama(c, false)
+	p.judge = true
+	return p
+}
+
+type ollamaRequest struct {
+	Format    json.RawMessage `json:"format,omitempty"`
+	Options   map[string]int  `json:"options,omitempty"`
+	Model     string          `json:"model"`
+	KeepAlive any             `json:"keep_alive"`
+	Messages  []chat.Message  `json:"messages,omitempty"`
+	Stream    bool            `json:"stream"`
+	Logprobs  bool            `json:"logprobs,omitempty"`
+	Top       int             `json:"top_logprobs,omitempty"`
+}
+
+type ollamaResponse struct {
+	Model    string
+	Message  chat.Message
+	Done     bool
+	Error    string
+	Finish   string        `json:"done_reason"`
+	Input    *int64        `json:"prompt_eval_count"`
+	Output   *int64        `json:"eval_count"`
+	Duration time.Duration `json:"eval_duration"`
+	Tokens   []chat.Token  `json:"logprobs"`
+}
+
+func (p *Ollama) request() ollamaRequest {
+	var keep any = p.config.KeepAlive
+	if keep == "-1" {
+		keep = -1
+	}
+	return ollamaRequest{Model: p.config.Model, KeepAlive: keep}
+}
+
+var errLogprobs = errors.New("Ollama declined token log probabilities")
+
+func (p *Ollama) post(ctx context.Context, path string, input ollamaRequest) (ollamaResponse, error) {
+	var out ollamaResponse
+	data, err := json.Marshal(input)
+	if err != nil {
+		return out, err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(p.config.Endpoint, "/")+path, bytes.NewReader(data))
+	if err != nil {
+		return out, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := p.http.Do(req)
+	if err != nil {
+		return out, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		if input.Logprobs && (res.StatusCode == 400 || res.StatusCode == 422 || res.StatusCode == 501) && strings.Contains(strings.ToLower(string(body)), "logprob") {
+			return out, errLogprobs
+		}
+		return out, fmt.Errorf("Ollama HTTP %d for model %s", res.StatusCode, p.config.Model)
+	}
+	if err = json.NewDecoder(io.LimitReader(res.Body, 32<<20)).Decode(&out); err != nil {
+		return out, fmt.Errorf("decode Ollama response: %w", err)
+	}
+	if out.Error != "" || !out.Done {
+		return out, errors.New("Ollama did not complete the request")
+	}
+	return out, nil
+}
+
+func (p *Ollama) Preload(ctx context.Context) error {
+	_, err := p.post(ctx, "/api/generate", p.request())
+	return err
+}
+
+func (p *Ollama) invoke(ctx context.Context, msgs []*message.Message, _ ...agent.Option) iter.Seq2[*agent.ResponseUpdate, error] {
+	return func(yield func(*agent.ResponseUpdate, error) bool) {
+		req := p.request()
+		if p.judge {
+			req.Format = json.RawMessage(reviewFormat)
+			req.Options = map[string]int{"temperature": 0, "num_predict": 192}
+		}
+		for _, m := range msgs {
+			req.Messages = append(req.Messages, chat.Message{Role: string(m.Role), Content: m.String()})
+		}
+		if p.logprobs {
+			req.Logprobs = true
+			req.Top = 5
+		}
+		out, err := p.post(ctx, "/api/chat", req)
+		if errors.Is(err, errLogprobs) {
+			req.Logprobs = false
+			req.Top = 0
+			out, err = p.post(ctx, "/api/chat", req)
+		}
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		yield(&agent.ResponseUpdate{Role: message.RoleAssistant, Contents: message.Contents{&message.TextContent{Text: out.Message.Content}}, FinishReason: out.Finish, RawRepresentation: &out}, nil)
+	}
+}
+
+func (p *Ollama) Generate(ctx context.Context, msgs []chat.Message) (chat.Answer, error) {
+	ctx, cancel := context.WithTimeout(ctx, p.config.Timeout)
+	defer cancel()
+	r, err := run(ctx, p.agent, msgs)
+	if err != nil {
+		return chat.Answer{}, err
+	}
+	raw, ok := r.RawRepresentation.(*ollamaResponse)
+	if !ok {
+		return chat.Answer{}, errors.New("missing Ollama response")
+	}
+	return chat.Answer{Text: r.String(), Model: raw.Model, Finish: r.FinishReason, Tokens: raw.Tokens, Usage: chat.Usage{Input: raw.Input, Output: raw.Output, Generation: raw.Duration}}, nil
+}

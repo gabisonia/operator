@@ -1,0 +1,313 @@
+// Package ui presents committed turns in the terminal's normal scrollback.
+package ui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"operator/config"
+	"operator/internal/chat"
+	"operator/internal/inference"
+)
+
+var (
+	heading    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
+	divider    = lipgloss.NewStyle().Faint(true)
+	localLabel = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("2"))
+	cloudLabel = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("5"))
+)
+
+const help = `/local  /cloud  /auto    Switch inference mode
+/threshold [0..1]        Show or change the routing threshold
+/models                  Show configured models and endpoints
+/stats                   Show session totals
+/history                 Show active conversation and recent routing history
+/clear                   Clear conversation context and terminal view
+/debug                   Toggle detailed evaluation metadata
+/help  /exit             Show commands or end session`
+
+type Repository interface {
+	Save(context.Context, inference.Record) error
+	Recent(context.Context, int) ([]inference.Record, error)
+}
+
+type Model struct {
+	ctx            context.Context
+	engine         *inference.Engine
+	repo           Repository
+	logger         *slog.Logger
+	history        *chat.History
+	input          textinput.Model
+	width          int
+	mode           string
+	threshold      float64
+	debug, leaving bool
+	cancel         context.CancelFunc
+	stats          inference.Stats
+}
+
+type finished struct {
+	query   string
+	result  inference.Result
+	saveErr error
+}
+
+type shutdown struct{}
+
+func New(ctx context.Context, e *inference.Engine, repo Repository, log *slog.Logger) *Model {
+	input := textinput.New()
+	input.Prompt = "› "
+	input.Placeholder = "Ask a question or type /help"
+	input.Focus()
+	return &Model{ctx: ctx, engine: e, repo: repo, logger: log, history: chat.NewHistory(e.Config.HistoryTurns), input: input, width: 72, mode: e.Config.Mode, threshold: e.Config.Threshold}
+}
+
+func (m *Model) Init() tea.Cmd {
+	return tea.Batch(textinput.Blink, func() tea.Msg { <-m.ctx.Done(); return shutdown{} })
+}
+
+func (m *Model) Summary() string { return m.stats.String() }
+
+func (m *Model) View() string {
+	if m.leaving {
+		return ""
+	}
+	title := heading.Render("Operator") + "  " + m.mode + "  ·  threshold " + strconv.FormatFloat(m.threshold, 'f', -1, 64)
+	if m.cancel != nil {
+		return title + "\nWorking…  Ctrl+C to cancel\n"
+	}
+	return title + "\n" + m.input.View() + "\n"
+}
+
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func printLine(s string) tea.Cmd { return tea.Println(clean(s)) }
+
+func questionLine(question string, width int) string {
+	rule := strings.Repeat("-", max(1, min(72, width-1)))
+	return divider.Render(rule) + "\n" + heading.Render("You ›") + " " + clean(question)
+}
+
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch ev := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = ev.Width
+		m.input.Width = max(8, ev.Width-4)
+	case shutdown:
+		m.leaving = true
+		if m.cancel != nil {
+			m.cancel()
+			return m, nil
+		}
+		return m, tea.Quit
+	case finished:
+		m.cancel()
+		m.cancel = nil
+		r := ev.result.Record
+		m.stats.Add(r)
+		if r.Selected != "" {
+			m.history.Commit(ev.query, ev.result.Answer)
+		}
+		m.logger.Info("turn completed", "mode", r.Mode, "route", r.Route, "selected", r.Selected, "duration", r.Total, "failed", r.Error != "")
+		text := clean(format(ev.result, m.debug))
+		switch r.Selected {
+		case "local":
+			text = localLabel.Render("Local ›") + "\n" + text
+		case "cloud":
+			text = cloudLabel.Render("Cloud ›") + "\n" + text
+		}
+		if ev.saveErr != nil {
+			text += "\nCould not save inference history: " + clean(ev.saveErr.Error())
+		}
+		if m.leaving {
+			return m, tea.Sequence(tea.Println(text), tea.Quit)
+		}
+		return m, tea.Println(text)
+	case tea.KeyMsg:
+		if ev.Type == tea.KeyCtrlC {
+			if m.cancel != nil {
+				m.cancel()
+				return m, nil
+			}
+			m.leaving = true
+			return m, tea.Quit
+		}
+		if m.cancel != nil {
+			return m, nil
+		}
+		if ev.Type == tea.KeyEnter {
+			line := strings.TrimSpace(m.input.Value())
+			m.input.Reset()
+			if line == "" {
+				return m, nil
+			}
+			if strings.HasPrefix(line, "/") {
+				return m, m.command(line)
+			}
+			ctx, cancel := context.WithCancel(m.ctx)
+			m.cancel = cancel
+			msgs := m.history.Prompt(line)
+			mode, t := m.mode, m.threshold
+			return m, tea.Batch(tea.Println(questionLine(line, m.width)), func() tea.Msg {
+				res := m.engine.Run(ctx, msgs, mode, t)
+				return finished{line, res, m.repo.Save(context.Background(), res.Record)}
+			})
+		}
+	}
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	return m, cmd
+}
+
+func (m *Model) command(line string) tea.Cmd {
+	args := strings.Fields(line)
+	if len(args) > 1 && args[0] != "/threshold" {
+		return printLine("Unexpected argument. Type /help for command usage.")
+	}
+	switch args[0] {
+	case "/help":
+		return printLine(help)
+	case "/stats":
+		return printLine(m.Summary())
+	case "/models":
+		c := m.engine.Config
+		return printLine(fmt.Sprintf("Ollama · %s · %s\nOpenAI-compatible · %s · %s", c.Local.Model, c.Local.Endpoint, c.Cloud.Model, c.Cloud.Endpoint))
+	case "/local", "/cloud", "/auto":
+		m.mode = args[0][1:]
+		return printLine("Mode " + m.mode)
+	case "/threshold":
+		if len(args) > 1 {
+			v, err := strconv.ParseFloat(args[1], 64)
+			if len(args) != 2 || err != nil || !config.Unit(v) {
+				return printLine("Usage: /threshold [0..1]")
+			}
+			m.threshold = v
+		}
+		return printLine(fmt.Sprintf("Threshold %g", m.threshold))
+	case "/debug":
+		m.debug = !m.debug
+		return printLine(fmt.Sprintf("Detailed metrics %t", m.debug))
+	case "/clear":
+		m.history.Clear()
+		return tea.Sequence(tea.ClearScreen, printLine("Conversation cleared."))
+	case "/history":
+		var b strings.Builder
+		b.WriteString("Conversation\n")
+		msgs := m.history.Messages()
+		if len(msgs) == 0 {
+			b.WriteString("(empty)\n")
+		}
+		for _, v := range msgs {
+			fmt.Fprintf(&b, "%s › %s\n", v.Role, v.Content)
+		}
+		b.WriteString("\nRecent requests (newest first)")
+		rows, err := m.repo.Recent(m.ctx, 20)
+		if err != nil {
+			fmt.Fprintf(&b, "\nHistory unavailable: %v", err)
+		} else if len(rows) == 0 {
+			b.WriteString("\n(empty)")
+		}
+		for _, r := range rows {
+			fmt.Fprintf(&b, "\n%s  %s  %s  %s", r.At.Local().Format("2006-01-02 15:04:05"), r.Route, r.Total, r.Reason)
+			if r.Error != "" {
+				fmt.Fprintf(&b, "  error: %s", r.Error)
+			}
+		}
+		return printLine(b.String())
+	case "/exit":
+		m.leaving = true
+		return tea.Quit
+	default:
+		return printLine("Unknown command. Type /help.")
+	}
+}
+
+func format(res inference.Result, debug bool) string {
+	r := res.Record
+	var b strings.Builder
+	if r.Selected != "" {
+		b.WriteString(res.Answer)
+	} else {
+		fmt.Fprintf(&b, "Request failed: %s", r.Error)
+	}
+	fmt.Fprintf(&b, "\n\nRoute %s · %s", r.Route, r.Reason)
+	if e := r.Evaluation; e != nil {
+		if e.Score != nil {
+			fmt.Fprintf(&b, "\nLocal routing score %.3f", *e.Score)
+		} else {
+			b.WriteString("\nLocal routing score unavailable")
+		}
+		var names []string
+		for _, s := range e.Signals {
+			name := s.Name
+			if s.Value == nil {
+				name += " (unavailable)"
+			}
+			names = append(names, name)
+		}
+		fmt.Fprintf(&b, " · %s · evaluated in %s", strings.Join(names, " + "), r.EvaluationTime)
+		for _, s := range e.Signals {
+			if s.Usage != nil {
+				fmt.Fprintf(&b, "\nLocal judge%s", usage(*s.Usage))
+			}
+		}
+	}
+	for _, stage := range []struct {
+		name string
+		call *inference.Call
+	}{{"local", r.Local}, {"cloud", r.Cloud}} {
+		c := stage.call
+		if c == nil {
+			continue
+		}
+		label := stage.name
+		if r.Selected == stage.name {
+			label += " (selected)"
+		}
+		fmt.Fprintf(&b, "\n%s · %s / %s · %s%s", label, c.Provider, c.Model, c.Duration, usage(c.Usage))
+		if c.Usage.Generation <= 0 && c.Usage.Output != nil && c.Duration > 0 {
+			fmt.Fprintf(&b, " · %.1f tok/s end-to-end", float64(*c.Usage.Output)/c.Duration.Seconds())
+		}
+	}
+	fmt.Fprintf(&b, "\nTotal %s", r.Total)
+	if r.Cost != nil {
+		fmt.Fprintf(&b, " · estimated cloud $%.6f", *r.Cost)
+	} else if r.Cloud != nil {
+		b.WriteString(" · estimated cloud cost unavailable")
+	}
+	if debug {
+		data, _ := json.MarshalIndent(r, "", "  ")
+		fmt.Fprintf(&b, "\n%s", data)
+	}
+	return b.String()
+}
+
+func usage(u chat.Usage) string {
+	var b strings.Builder
+	if u.Input != nil {
+		fmt.Fprintf(&b, " · %d input tokens", *u.Input)
+	}
+	if u.Output != nil {
+		fmt.Fprintf(&b, " · %d output tokens", *u.Output)
+		if u.Generation > 0 {
+			fmt.Fprintf(&b, " · %.1f tok/s generation", float64(*u.Output)/u.Generation.Seconds())
+		}
+	}
+	return b.String()
+}

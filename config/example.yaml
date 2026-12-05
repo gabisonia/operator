@@ -1,0 +1,29 @@
+mode: auto
+local:
+  endpoint: http://localhost:11434
+  model: llama3.2:3b
+  keep_alive: "-1"
+  timeout: 90s
+cloud:
+  endpoint: https://api.openai.com/v1
+  model: gpt-5.4-mini
+  key_env: OPENAI_API_KEY
+  timeout: 60s
+threshold: 0.70
+# Validation is always a hard gate. Zero weight keeps it out of the mean.
+strategies:
+  - {name: validation, weight: 0}
+  - {name: logprob, weight: 0.25}
+  - {name: entropy, weight: 0.15}
+  - {name: self, weight: 0.60}
+history_turns: 12
+# Empty selects history.sqlite3 under the user's configuration directory / operator.
+database: ""
+# USD per million text tokens. Set rates for your endpoint and billing tier.
+pricing:
+  gpt-5.4-mini: {input: 0.75, output: 4.50}
+logging:
+  file: ""
+  level: info
+telemetry:
+  trace_file: ""
