@@ -34,6 +34,8 @@ local:
   model: llama3.2:3b
 ```
 
+Set `local.model` to `llama3.2:3b` (the default) or `qwen3.5:4b` to try either model with your chosen hosting mode. Restart the AppHost after changing models so Aspire provisions the new weights. A local generation benchmark on an Apple M3 Pro measured 54.8 tokens/s for native Llama, 15.9 for Docker Llama and 36.7 for native Qwen. [Benchmark methods and results](docs/local-model-benchmark.md)
+
 For cloud escalation, run `aspire secret set OPENAI_API_KEY` and enter the key at the prompt, or set the environment variable named by `cloud.key_env` before starting Aspire. If the AppHost is already running, restart it to apply the credential. The AppHost passes the secret to Operator at launch. You can also start without a key and type `/local` before your first question. The default cloud model is `gpt-5.4-mini`. Automatic and cloud-only modes send the current query and retained conversation to the cloud when they use it.
 
 ```sh
