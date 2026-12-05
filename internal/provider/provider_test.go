@@ -13,6 +13,7 @@ import (
 
 	"operator/config"
 	"operator/internal/chat"
+	"operator/internal/memory"
 )
 
 var prompt = []chat.Message{{Role: "user", Content: "question"}}
@@ -110,5 +111,27 @@ func TestCloudFailuresAndMissingCounts(t *testing.T) {
 	t.Setenv(c.KeyEnv, "")
 	if _, e = NewCloud(c).Generate(t.Context(), prompt); e == nil {
 		t.Fatal("missing key accepted")
+	}
+}
+
+func TestOllamaWithoutToolsStillAnswers(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req ollamaRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		requests.Add(1)
+		if len(req.Tools) > 0 {
+			http.Error(w, "model does not support tools", 400)
+			return
+		}
+		fmt.Fprint(w, `{"done":true,"message":{"content":"plain answer"}}`)
+	}))
+	defer server.Close()
+	p := NewOllama(localConfig(server.URL), false)
+	a, err := p.GenerateWithTool(t.Context(), prompt, memory.New(nil, "test", 1))
+	if err != nil || a.Text != "plain answer" || !a.ToolsUnavailable || requests.Load() != 2 {
+		t.Fatal(a, err, requests.Load())
 	}
 }

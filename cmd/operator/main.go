@@ -32,7 +32,8 @@ func main() {
 
 func run(ctx context.Context, args []string) (err error) {
 	bench := len(args) > 0 && args[0] == "benchmark"
-	if bench {
+	memoryBench := len(args) > 0 && args[0] == "benchmark-memory"
+	if bench || memoryBench {
 		args = args[1:]
 	}
 	fs := flag.NewFlagSet("operator", flag.ContinueOnError)
@@ -40,11 +41,11 @@ func run(ctx context.Context, args []string) (err error) {
 	var dataset, sessionName string
 	if bench {
 		fs.StringVar(&dataset, "dataset", "", "labeled JSONL dataset")
-	} else {
+	} else if !memoryBench {
 		fs.StringVar(&sessionName, "session", "", "create or resume a named conversation")
 	}
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "Usage: operator [-config file] [-session name]\n       operator benchmark -dataset file [-config file]")
+		fmt.Fprintln(fs.Output(), "Usage: operator [-config file] [-session name]\n       operator benchmark -dataset file [-config file]\n       operator benchmark-memory [-config file]")
 		fs.PrintDefaults()
 	}
 	if err = fs.Parse(args); errors.Is(err, flag.ErrHelp) {
@@ -96,7 +97,7 @@ func run(ctx context.Context, args []string) (err error) {
 	}
 	local := provider.NewOllama(c.Local, logs)
 	e := &inference.Engine{Local: local, Cloud: provider.NewCloud(c.Cloud), Evaluator: evaluation.New(c.Strategies, provider.NewOllamaJudge(c.Local)), Config: c}
-	if bench || c.Mode != "cloud" {
+	if bench || memoryBench || c.Mode != "cloud" {
 		fmt.Fprintln(os.Stderr, "Loading Ollama model", c.Local.Model)
 		if err := local.Preload(ctx); err != nil {
 			fmt.Fprintln(os.Stderr, "Preload failed:", err)
@@ -105,6 +106,9 @@ func run(ctx context.Context, args []string) (err error) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+	}
+	if memoryBench {
+		return benchmark.RunMemory(ctx, e, os.Stdout)
 	}
 	if bench {
 		fmt.Printf("Routing benchmark · %d prompts · threshold %g\nLocal: %s · Cloud: %s\n\n", len(rows), c.Threshold, c.Local.Model, c.Cloud.Model)

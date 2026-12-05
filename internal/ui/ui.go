@@ -13,10 +13,12 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/microsoft/agent-framework-go/tool"
 
 	"operator/config"
 	"operator/internal/chat"
 	"operator/internal/inference"
+	"operator/internal/memory"
 )
 
 var (
@@ -40,6 +42,7 @@ const help = `/local  /cloud  /auto    Switch inference mode
 /help  /exit             Show commands or end session`
 
 type Repository interface {
+	memory.Reader
 	Save(context.Context, inference.Record) error
 	Recent(context.Context, int) ([]inference.Record, error)
 	OpenSession(context.Context, string, int) (chat.Session, error)
@@ -136,6 +139,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cancel = nil
 		r := ev.result.Record
 		m.stats.Add(r)
+		if r.Tool != nil && r.Tool.PromptBytes > 0 {
+			m.lastContext += fmt.Sprintf("\nAfter memory lookup: %d message-content bytes including turn IDs %v.", r.Tool.PromptBytes, r.Tool.TurnIDs)
+		}
 		var memoryErr error
 		if r.Selected != "" {
 			memoryErr = m.commitAnswer(ev.query, ev.result.Answer)
@@ -191,8 +197,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			ctx, cancel := context.WithCancel(m.ctx)
 			m.cancel = cancel
 			mode, t := m.mode, m.threshold
+			var search tool.FuncTool
+			if m.session.Name != "" && len(m.history.Messages()) > 0 {
+				search = memory.New(m.repo, m.session.Name, m.session.Version)
+			}
 			return m, tea.Batch(tea.Println(questionLine(line, m.width)), func() tea.Msg {
-				res := m.engine.Run(ctx, msgs, mode, t)
+				res := m.engine.RunWithMemory(ctx, msgs, mode, t, search)
 				return finished{line, res, m.repo.Save(context.Background(), res.Record)}
 			})
 		}
@@ -305,6 +315,15 @@ func format(res inference.Result, debug bool) string {
 		fmt.Fprintf(&b, "\n  Strategies    %s", clean(strings.Join(names, " + ")))
 	}
 	fmt.Fprintf(&b, "\n\n%s", heading.Render("Execution"))
+	if t := r.Tool; t != nil {
+		fmt.Fprintf(&b, "\n  %s    %s", t.Name, t.Status)
+		if t.Status == "searched" || t.Status == "failed" {
+			fmt.Fprintf(&b, " · lookup %s · turn IDs %v", inference.Elapsed(t.Lookup), t.TurnIDs)
+		}
+		if t.Request != nil {
+			writeCall(&b, "Tool request", t.Request)
+		}
+	}
 	if r.Local != nil {
 		writeCall(&b, "Local inference", r.Local)
 	}

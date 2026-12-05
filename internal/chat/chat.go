@@ -5,6 +5,8 @@ import (
 	"context"
 	"slices"
 	"time"
+
+	"github.com/microsoft/agent-framework-go/tool"
 )
 
 type Message struct {
@@ -79,8 +81,16 @@ type Answer struct {
 	Text, Model, Finish string
 	Usage               Usage
 	Tokens              []Token
+	ToolCalls           []ToolCall
+	ToolsUnavailable    bool
 }
 
 type Provider interface {
 	Generate(context.Context, []Message) (Answer, error)
+}
+
+type ToolCall struct{ Name, Arguments string }
+
+type ToolProvider interface {
+	GenerateWithTool(context.Context, []Message, tool.SchemaTool) (Answer, error)
 }

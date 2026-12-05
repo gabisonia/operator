@@ -14,6 +14,7 @@ import (
 
 	"github.com/microsoft/agent-framework-go/agent"
 	"github.com/microsoft/agent-framework-go/message"
+	"github.com/microsoft/agent-framework-go/tool"
 
 	"operator/config"
 	"operator/internal/chat"
@@ -51,7 +52,18 @@ func NewOllamaJudge(c config.Local) *Ollama {
 	return p
 }
 
+type wireFunction struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Parameters  any             `json:"parameters,omitempty"`
+	Arguments   json.RawMessage `json:"arguments,omitempty"`
+}
+type wireTool struct {
+	Type     string       `json:"type,omitempty"`
+	Function wireFunction `json:"function"`
+}
 type ollamaRequest struct {
+	Tools     []wireTool      `json:"tools,omitempty"`
 	Format    json.RawMessage `json:"format,omitempty"`
 	Options   map[string]int  `json:"options,omitempty"`
 	Model     string          `json:"model"`
@@ -63,8 +75,11 @@ type ollamaRequest struct {
 }
 
 type ollamaResponse struct {
-	Model    string
-	Message  chat.Message
+	Model   string
+	Message struct {
+		Content string
+		Calls   []wireTool `json:"tool_calls"`
+	}
 	Done     bool
 	Error    string
 	Finish   string        `json:"done_reason"`
@@ -81,6 +96,8 @@ func (p *Ollama) request() ollamaRequest {
 	}
 	return ollamaRequest{Model: p.config.Model, KeepAlive: keep}
 }
+
+var errTools = errors.New("model does not support tools")
 
 var errLogprobs = errors.New("Ollama declined token log probabilities")
 
@@ -102,6 +119,9 @@ func (p *Ollama) post(ctx context.Context, path string, input ollamaRequest) (ol
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
 		body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		if len(input.Tools) > 0 && res.StatusCode == 400 && strings.Contains(strings.ToLower(string(body)), "does not support tools") {
+			return out, errTools
+		}
 		if input.Logprobs && (res.StatusCode == 400 || res.StatusCode == 422 || res.StatusCode == 501) && strings.Contains(strings.ToLower(string(body)), "logprob") {
 			return out, errLogprobs
 		}
@@ -121,9 +141,14 @@ func (p *Ollama) Preload(ctx context.Context) error {
 	return err
 }
 
-func (p *Ollama) invoke(ctx context.Context, msgs []*message.Message, _ ...agent.Option) iter.Seq2[*agent.ResponseUpdate, error] {
+func (p *Ollama) invoke(ctx context.Context, msgs []*message.Message, opts ...agent.Option) iter.Seq2[*agent.ResponseUpdate, error] {
 	return func(yield func(*agent.ResponseUpdate, error) bool) {
 		req := p.request()
+		for t := range agent.AllOptions(opts, agent.WithTool) {
+			if schema, ok := t.(tool.SchemaTool); ok {
+				req.Tools = append(req.Tools, wireTool{Type: "function", Function: wireFunction{Name: t.Name(), Description: t.Description(), Parameters: schema.Schema()}})
+			}
+		}
 		if p.judge {
 			req.Format = json.RawMessage(reviewFormat)
 			req.Options = map[string]int{"temperature": 0, "num_predict": 192}
@@ -150,9 +175,17 @@ func (p *Ollama) invoke(ctx context.Context, msgs []*message.Message, _ ...agent
 }
 
 func (p *Ollama) Generate(ctx context.Context, msgs []chat.Message) (chat.Answer, error) {
+	return p.GenerateWithTool(ctx, msgs, nil)
+}
+
+func (p *Ollama) GenerateWithTool(ctx context.Context, msgs []chat.Message, schema tool.SchemaTool) (chat.Answer, error) {
 	ctx, cancel := context.WithTimeout(ctx, p.config.Timeout)
 	defer cancel()
-	r, err := run(ctx, p.agent, msgs)
+	r, err := run(ctx, p.agent, msgs, schema)
+	unavailable := errors.Is(err, errTools)
+	if unavailable {
+		r, err = run(ctx, p.agent, msgs, nil)
+	}
 	if err != nil {
 		return chat.Answer{}, err
 	}
@@ -160,5 +193,9 @@ func (p *Ollama) Generate(ctx context.Context, msgs []chat.Message) (chat.Answer
 	if !ok {
 		return chat.Answer{}, errors.New("missing Ollama response")
 	}
-	return chat.Answer{Text: r.String(), Model: raw.Model, Finish: r.FinishReason, Tokens: raw.Tokens, Usage: chat.Usage{Input: raw.Input, Output: raw.Output, Generation: raw.Duration}}, nil
+	var calls []chat.ToolCall
+	for _, c := range raw.Message.Calls {
+		calls = append(calls, chat.ToolCall{Name: c.Function.Name, Arguments: string(c.Function.Arguments)})
+	}
+	return chat.Answer{ToolCalls: calls, ToolsUnavailable: unavailable, Text: r.String(), Model: raw.Model, Finish: r.FinishReason, Tokens: raw.Tokens, Usage: chat.Usage{Input: raw.Input, Output: raw.Output, Generation: raw.Duration}}, nil
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/microsoft/agent-framework-go/tool"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -15,6 +16,7 @@ import (
 	"operator/config"
 	"operator/internal/chat"
 	"operator/internal/evaluation"
+	"operator/internal/memory"
 	"operator/internal/routing"
 )
 
@@ -35,7 +37,16 @@ type Call struct {
 	Usage    chat.Usage    `json:"usage"`
 }
 
+type ToolUse struct {
+	Name        string        `json:"name"`
+	Status      string        `json:"status"`
+	Request     *Call         `json:"request,omitempty"`
+	Lookup      time.Duration `json:"lookup_ns,omitempty"`
+	TurnIDs     []int64       `json:"turn_ids,omitempty"`
+	PromptBytes int           `json:"prompt_bytes,omitempty"`
+}
 type Record struct {
+	Tool           *ToolUse           `json:"tool,omitempty"`
 	At             time.Time          `json:"at"`
 	Mode           string             `json:"mode"`
 	Threshold      float64            `json:"threshold"`
@@ -56,11 +67,18 @@ type Result struct {
 	Record Record
 }
 
-func call(ctx context.Context, provider, model string, p chat.Provider, msgs []chat.Message) (chat.Answer, *Call, error) {
+func call(ctx context.Context, provider, model string, p chat.Provider, msgs []chat.Message, schema tool.SchemaTool) (chat.Answer, *Call, error) {
 	ctx, span := otel.Tracer("operator").Start(ctx, "inference."+provider)
 	defer span.End()
 	start := time.Now()
-	a, err := p.Generate(ctx, msgs)
+	var a chat.Answer
+	var err error
+	if tp, ok := p.(chat.ToolProvider); ok && schema != nil {
+		a, err = tp.GenerateWithTool(ctx, msgs, schema)
+	} else {
+		a, err = p.Generate(ctx, msgs)
+		a.ToolsUnavailable = schema != nil
+	}
 	stats := &Call{Provider: provider, Model: cmp.Or(a.Model, model), Duration: time.Since(start), Usage: a.Usage}
 	span.SetAttributes(attribute.String("model", stats.Model))
 	if err != nil {
@@ -69,9 +87,70 @@ func call(ctx context.Context, provider, model string, p chat.Provider, msgs []c
 	return a, stats, err
 }
 
-func (e *Engine) Run(ctx context.Context, msgs []chat.Message, mode string, threshold float64) (result Result) {
+// Each turn can perform one read-only lookup. Both providers and the evaluator
+// see the same retrieved evidence, even if routing changes after the lookup.
+type turn struct {
+	msgs   []chat.Message
+	search tool.FuncTool
+	usage  *ToolUse
+	budget int
+}
+
+func (t *turn) generate(ctx context.Context, provider, model string, p chat.Provider) (chat.Answer, *Call, error) {
+	a, c, err := call(ctx, provider, model, p, t.msgs, t.search)
+	if err != nil {
+		return a, c, err
+	}
+	if len(a.ToolCalls) == 0 {
+		if a.ToolsUnavailable && t.search != nil {
+			t.usage.Status = "unsupported"
+		} else if t.search != nil {
+			t.usage.Status = "skipped"
+		}
+		return a, c, nil
+	}
+	if t.search == nil || len(a.ToolCalls) != 1 || a.ToolCalls[0].Name != memory.Name {
+		return chat.Answer{}, c, errors.New("unexpected tool call")
+	}
+	start := time.Now()
+	lookupCtx, span := otel.Tracer("operator").Start(ctx, "tool.search_memory")
+	msgs, ids, err := memory.Enrich(lookupCtx, t.search, a.ToolCalls[0].Arguments, t.msgs, t.budget)
+	t.search = nil
+	if err != nil {
+		span.SetStatus(codes.Error, "lookup failed")
+	}
+	span.SetAttributes(attribute.Int("matches", len(ids)))
+	span.End()
+	t.usage.Lookup = time.Since(start)
+	if err != nil {
+		t.usage.Status = "failed"
+		return chat.Answer{}, c, errors.New("search_memory could not supply evidence")
+	}
+	t.msgs = msgs
+	t.usage.Status = "searched"
+	t.usage.Request = c
+	t.usage.TurnIDs = ids
+	for _, m := range msgs {
+		t.usage.PromptBytes += len(m.Content)
+	}
+	final, second, err := call(ctx, provider, model, p, msgs, nil)
+	if err == nil && len(final.ToolCalls) > 0 {
+		err = errors.New("unexpected second tool call")
+	}
+	return final, second, err
+}
+
+func (e *Engine) Run(ctx context.Context, msgs []chat.Message, mode string, threshold float64) Result {
+	return e.RunWithMemory(ctx, msgs, mode, threshold, nil)
+}
+
+func (e *Engine) RunWithMemory(ctx context.Context, msgs []chat.Message, mode string, threshold float64, search tool.FuncTool) (result Result) {
 	start := time.Now()
 	r := &result.Record
+	if search != nil {
+		r.Tool = &ToolUse{Name: memory.Name, Status: "offered"}
+	}
+	turn := turn{msgs: msgs, search: search, usage: r.Tool, budget: e.Config.ContextBytes}
 	r.At = start.UTC()
 	r.Mode = mode
 	r.Threshold = threshold
@@ -88,11 +167,11 @@ func (e *Engine) Run(ctx context.Context, msgs []chat.Message, mode string, thre
 	var err error
 	var report evaluation.Report
 	if mode != "cloud" {
-		a, r.Local, err = call(ctx, "ollama", e.Config.Local.Model, e.Local, msgs)
+		a, r.Local, err = turn.generate(ctx, "ollama", e.Config.Local.Model, e.Local)
 		if err == nil && ctx.Err() == nil {
 			evalCtx, evalSpan := otel.Tracer("operator").Start(ctx, "operator.evaluate")
 			t := time.Now()
-			report = e.Evaluator.Evaluate(evalCtx, msgs, a)
+			report = e.Evaluator.Evaluate(evalCtx, turn.msgs, a)
 			r.EvaluationTime = time.Since(t)
 			evalSpan.End()
 			r.Evaluation = &report
@@ -114,13 +193,21 @@ func (e *Engine) Run(ctx context.Context, msgs []chat.Message, mode string, thre
 	case "failed":
 		r.Error = d.Reason
 	default:
-		a, r.Cloud, err = call(ctx, "openai-compatible", e.Config.Cloud.Model, e.Cloud, msgs)
-		u := r.Cloud.Usage
-		if price, ok := e.Config.Pricing[e.Config.Cloud.Model]; ok && u.Input != nil && u.Output != nil {
-			inputCost := float64(*u.Input) * (*price.Input)
-			outputCost := float64(*u.Output) * (*price.Output)
-			cost := (inputCost + outputCost) / 1e6
-			r.Cost = &cost
+		a, r.Cloud, err = turn.generate(ctx, "openai-compatible", e.Config.Cloud.Model, e.Cloud)
+		if price, ok := e.Config.Pricing[e.Config.Cloud.Model]; ok {
+			calls := []*Call{r.Cloud}
+			if r.Tool != nil && r.Tool.Request != nil && r.Tool.Request.Provider == r.Cloud.Provider {
+				calls = append(calls, r.Tool.Request)
+			}
+			var cost float64
+			for _, c := range calls {
+				if c.Usage.Input == nil || c.Usage.Output == nil {
+					r.Cost = nil
+					break
+				}
+				cost += (float64(*c.Usage.Input)*(*price.Input) + float64(*c.Usage.Output)*(*price.Output)) / 1e6
+				r.Cost = &cost
+			}
 		}
 		if err == nil && ctx.Err() != nil {
 			err = ctx.Err()

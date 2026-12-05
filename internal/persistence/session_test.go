@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"operator/internal/chat"
 )
 
 func TestSummaryBackfillsExistingDatabaseAndAdaptsToWindow(t *testing.T) {
@@ -49,5 +51,39 @@ func TestSummaryBackfillsExistingDatabaseAndAdaptsToWindow(t *testing.T) {
 	var n int
 	if err := db.db.QueryRow("SELECT count(*) FROM session_summaries").Scan(&n); err != nil || n != 0 {
 		t.Fatal(n, err)
+	}
+}
+
+func TestMemoryToolSearchSnapshot(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	s, err := db.OpenSession(ctx, "work", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"Launch delayed by heavy rain.", "Launch rescheduled after hail."} {
+		if err := db.SaveSessionTurn(ctx, s, chat.Turn{User: text, Assistant: "OK"}); err != nil {
+			t.Fatal(err)
+		}
+		s.Version++
+	}
+	hits, err := db.SearchTurns(ctx, "work", 1, "launch")
+	if err != nil || len(hits) != 1 || hits[0].ID != 1 {
+		t.Fatal(hits, err)
+	}
+	hits, err = db.SearchTurns(ctx, "work", 2, "launch rain")
+	if err != nil || len(hits) != 2 || hits[0].ID != 1 {
+		t.Fatal(hits, err)
+	}
+	if err := db.ClearSession(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	hits, err = db.SearchTurns(ctx, "work", 2, "launch")
+	if err != nil || len(hits) != 0 {
+		t.Fatal(hits, err)
 	}
 }

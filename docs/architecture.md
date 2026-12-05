@@ -54,6 +54,12 @@ A named session stores its note and accepted exchanges in SQLite. A transaction 
 
 Prompt assembly also compacts whole exchanges that exceed the current request’s byte budget. This extra compaction applies only to that request, so a shorter follow-up can use those turns verbatim. The summary takes up to one third of the space left after the question and pinned note. Each excerpt retains its source speaker. For long messages, selection favors sentences that share terms with the other side of the exchange and contain numeric details. Older excerpts expire as the summary fills. Local and cloud inference receive the same prompt. Named sessions keep the full transcript for local search.
 
+### Memory tool execution
+
+For a named session with recent history, Operator exposes a schema-only declaration of the Agent Framework function `search_memory` to the model. Native Ollama and OpenAI-compatible tool calls take the same path. The orchestrator validates the arguments with the framework, binds the session name and upper turn version, and runs a parameterized SQLite query. A turn ID is the stored exchange version within its session. Keyword matches are ranked by distinct terms matched and then recency.
+
+After a lookup, Operator labels the excerpts as quoted evidence and issues an answer call with tools disabled. The evaluator and any cloud fallback receive that same evidence. The byte budget prioritizes the assembled current message, followed by retrieved excerpts and recent whole exchanges. An empty result tells the model the query found no matching turn. Inference metadata includes tool status, turn IDs, elapsed time and measured model usage. Cloud estimates include both cloud calls when the cloud model requests the search. Temporary chats follow the ordinary model path.
+
 ## Components
 
 ```mermaid

@@ -104,6 +104,23 @@ Open `/session trip` on a later launch to continue. Each request reserves space 
 
 Older accepted turns remain searchable with `/recall TEXT` inside their named session. Recall displays up to five matching exchanges with 500-character excerpts per message. Summaries are lossy. Use `/note` for details that should always be included. Starting another session switches context immediately. A temporary conversation lasts until switching sessions or exiting.
 
+### Model-initiated memory search
+
+In a named chat, ask a question such as *“Why did we reschedule the release?”* Once the session has an accepted turn, Operator offers the model the read-only `search_memory` tool. A model can answer directly or request a keyword search. SQLite returns up to three matching turns from that session. The answer and any cloud escalation receive the matching excerpts within the configured context budget. Set `history_turns: 0` to disable automatic memory search as well as past context. You can still search manually with `/recall TEXT`.
+
+The **Execution** section shows the tool decision, matched turn IDs, database lookup time and the model call that requested it. The answer header identifies the model that delivered the reply. Tool arguments and retrieved text stay out of inference metadata.
+
+Run `go run ./cmd/operator benchmark-memory -config operator.yaml` to compare tool-enabled and baseline runs on your configured local model. The benchmark uses an isolated in-memory database with three cases: a fact outside the recent window and summary, an absent fact, and standalone arithmetic. Each case reports the model’s choice, answer check, end-to-end latency in both runs, and their difference. It makes six local turns and uses the configured evaluators.
+
+One local run with JetBrains Mellum2.1-12B-A2.5B-Instruct Q4_K_M and the validation evaluator produced the following results. Each latency is one observation.
+
+| Case | Memory action | Answer | Baseline | Tool enabled |
+| --- | --- | --- | ---: | ---: |
+| Release codename outside model context | Found turn 1 | Juniper-47, with turn ID | 1.895 s | 2.912 s |
+| Telescope nickname absent from the session | Searched, zero matches | UNKNOWN | 0.715 s | 2.052 s |
+| Six times seven | Skipped search | 42 | 0.716 s | 0.735 s |
+
+
 ## Commands
 
 | Command | Effect |

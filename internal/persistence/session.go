@@ -5,8 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strings"
+	"unicode"
 
 	"operator/internal/chat"
+	"operator/internal/memory"
 )
 
 var errSessionChanged = errors.New("session changed in another terminal; reopen it with /session NAME")
@@ -174,4 +177,38 @@ func (s *Store) Sessions(ctx context.Context) ([]string, error) {
 		names = append(names, name)
 	}
 	return names, rows.Err()
+}
+
+// SearchTurns ranks exchanges by the number of matching distinct terms, then
+// recency. Excerpts start near a hit even when the source message is long.
+func (s *Store) SearchTurns(ctx context.Context, name string, version int64, query string) ([]memory.Match, error) {
+	terms := strings.FieldsFunc(strings.ToLower(query), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	if len(terms) == 0 || len(terms) > 16 {
+		return nil, errors.New("use a short search keyword or phrase")
+	}
+	values := strings.TrimSuffix(strings.Repeat("(?),", len(terms)), ",")
+	args := make([]any, 0, len(terms)+2)
+	for _, term := range terms {
+		args = append(args, term)
+	}
+	args = append(args, name, version)
+	rows, err := s.db.QueryContext(ctx, `WITH terms(word) AS (VALUES `+values+`),
+		hits AS (SELECT version,question,answer,word,instr(lower(question),word) AS q,instr(lower(answer),word) AS a
+			FROM session_turns CROSS JOIN terms WHERE session=? AND version<=?)
+		SELECT version,substr(question,max(1,coalesce(min(nullif(q,0)),1)-80),260),
+			substr(answer,max(1,coalesce(min(nullif(a,0)),1)-80),260)
+		FROM hits WHERE q>0 OR a>0 GROUP BY version ORDER BY count(DISTINCT word) DESC,version DESC LIMIT 3`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	matches := []memory.Match{}
+	for rows.Next() {
+		var m memory.Match
+		if err := rows.Scan(&m.ID, &m.User, &m.Assistant); err != nil {
+			return nil, err
+		}
+		matches = append(matches, m)
+	}
+	return matches, rows.Err()
 }
