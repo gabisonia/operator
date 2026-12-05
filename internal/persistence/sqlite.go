@@ -1,4 +1,4 @@
-// Package persistence stores inference metadata without storing conversation text.
+// Package persistence stores inference records and explicitly named chat sessions.
 package persistence
 
 import (
@@ -35,6 +35,14 @@ func Open(path string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	if _, err = db.Exec("PRAGMA busy_timeout=5000"); err == nil {
 		_, err = db.Exec("CREATE TABLE IF NOT EXISTS inference (id INTEGER PRIMARY KEY, metadata TEXT NOT NULL)")
+	}
+	if err == nil {
+		_, err = db.Exec("CREATE TABLE IF NOT EXISTS sessions (name TEXT PRIMARY KEY, version INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '')")
+	}
+	if err == nil {
+		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS session_turns (
+            session TEXT NOT NULL, version INTEGER NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL,
+            PRIMARY KEY(session, version))`)
 	}
 	if err != nil {
 		db.Close()

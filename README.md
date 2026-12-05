@@ -38,7 +38,7 @@ Set `local.model` to `llama3.2:3b` (the default) or `qwen3.5:4b` to try either m
 
 JetBrains Mellum 2.1 Instruct is another tested local model. Its native Go coding trial returned a function that passed eight checks. [Mellum configuration, results and reproduction steps](docs/benchmarks/mellum-terminal.md)
 
-For cloud escalation, run `aspire secret set OPENAI_API_KEY` and enter the key at the prompt, or set the environment variable named by `cloud.key_env` before starting Aspire. If the AppHost is already running, restart it to apply the credential. The AppHost passes the secret to Operator at launch. You can also start without a key and type `/local` before your first question. The default cloud model is `gpt-5.4-mini`. Automatic and cloud-only modes send the current query and retained conversation to the cloud when they use it.
+For cloud escalation, run `aspire secret set OPENAI_API_KEY` and enter the key at the prompt, or set the environment variable named by `cloud.key_env` before starting Aspire. If the AppHost is already running, restart it to apply the credential. The AppHost passes the secret to Operator at launch. You can also start without a key and type `/local` before your first question. The default cloud model is `gpt-5.4-mini`. Automatic and cloud-only modes send the current query, pinned note and selected recent conversation to the cloud when they use it.
 
 ```sh
 aspire describe
@@ -85,8 +85,22 @@ history_turns: 8
 - **Cloud endpoint.** Supply a Chat Completions API base URL, including any required `/v1` prefix. Set `cloud.key_env` to the variable containing the API key. Use an empty variable name for an endpoint that permits anonymous access.
 - **Evaluation.** Configure strategy names and weights in `strategies`. Validation runs first. For example, a procedure that tells the reader to use an undefined numbered step escalates in automatic mode. When self-evaluation is enabled, a failed or uncertain review also escalates, even if the token scores are high. A list in your configuration replaces the default strategy list. Removing `self` avoids the second local model call.
 - **Pricing.** Set input and output USD rates per million tokens under the configured cloud model name. The example uses standard text-token rates for its default model. Estimates apply the configured input rate to all prompt tokens. Discounts and provider-specific billing adjustments can change the invoice. [OpenAI model pricing](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
-- **Storage.** Accepted conversation turns stay in memory for the session. SQLite stores inference metadata across launches. The default location is `operator/history.sqlite3` under Go’s OS-specific user configuration directory. Set `database` to choose a path.
+- **Storage.** Chats start in temporary memory. Choosing a named session saves its accepted exchanges and pinned note in local SQLite as plaintext. SQLite also stores inference metadata across launches. The default location is `operator/history.sqlite3` under Go’s OS-specific user configuration directory. Set `database` to choose a path.
 - **Observability.** Set `logging.file` and `logging.level` for JSON lifecycle logs. Set `telemetry.trace_file` to write OpenTelemetry JSON spans. Under Aspire, spans also go to the dashboard via OTLP/gRPC. Both file outputs are disabled by default. Prompt and answer text stay out of the application’s metadata fields.
+
+## Conversational agent memory
+
+Start a named session in the Aspire terminal with `/session trip`, or launch the CLI with `go run ./cmd/operator -session trip`. For example:
+
+```text
+/session trip
+/note We are traveling by train and prefer short replies.
+Which cities would make a good first stop?
+```
+
+Open `/session trip` on a later launch to continue. Each request prioritizes the current question and pinned note, then includes the newest complete exchanges that fit both `history_turns` (default 12) and `context_bytes` (default 12,000 UTF-8 content bytes). The byte cap is independent of model tokenization. Provider formatting and the evaluator's own review prompt use additional context. An oversized question or note produces a message before inference. Both models receive the same assembled conversation when routing switches.
+
+Older accepted turns remain searchable with `/recall TEXT` inside their named session. Recall displays up to five matching exchanges with 500-character excerpts per message. Use `/note` to carry an important detail forward. Starting another session switches context immediately. A temporary conversation lasts until switching sessions or exiting.
 
 ## Commands
 
@@ -97,8 +111,12 @@ history_turns: 8
 | `/models` | Show configured provider endpoints and model names. |
 | `/local`, `/cloud`, `/auto` | Change the route for subsequent requests. |
 | `/threshold [value]` | Inspect or change the session threshold in the range 0–1. |
+| `/session [NAME]`, `/sessions` | Create or reopen a named conversation, inspect the current session or list saved names. |
+| `/session -` | Start a fresh temporary conversation. |
+| `/note [TEXT]`, `/note -` | View, replace or clear the session's pinned user note. |
+| `/context`, `/recall TEXT` | Inspect memory usage or search the active named session's saved turns locally. |
 | `/history` | Show the active conversation and the last 20 persisted request records. |
-| `/clear` | Clear current conversation context and the terminal view. |
+| `/clear` | Clear the active conversation, its pinned note and terminal view. In a named session this also clears its saved exchanges. |
 | `/debug` | Toggle per-signal values, weights and detailed request metadata. |
 | `/exit` | End the session and print the summary. |
 

@@ -31,6 +31,10 @@ const help = `/local  /cloud  /auto    Switch inference mode
 /models                  Show configured models and endpoints
 /stats                   Show session totals
 /history                 Show active conversation and recent routing history
+/session [NAME|-]        Create or resume a named chat; - starts a temporary chat
+/sessions  /context      List saved chats or inspect active context
+/recall TEXT             Search older turns in the active named chat
+/note [TEXT|-]           View, replace or clear the pinned session note
 /clear                   Clear conversation context and terminal view
 /debug                   Toggle detailed evaluation metadata
 /help  /exit             Show commands or end session`
@@ -38,6 +42,12 @@ const help = `/local  /cloud  /auto    Switch inference mode
 type Repository interface {
 	Save(context.Context, inference.Record) error
 	Recent(context.Context, int) ([]inference.Record, error)
+	OpenSession(context.Context, string, int) (chat.Session, error)
+	SaveSessionTurn(context.Context, chat.Session, chat.Turn) error
+	ClearSession(context.Context, chat.Session) error
+	SetSessionNote(context.Context, chat.Session, string) error
+	Recall(context.Context, string, string) ([]chat.Turn, error)
+	Sessions(context.Context) ([]string, error)
 }
 
 type Model struct {
@@ -46,6 +56,8 @@ type Model struct {
 	repo           Repository
 	logger         *slog.Logger
 	history        *chat.History
+	session        chat.Session
+	lastContext    string
 	input          textinput.Model
 	width          int
 	mode           string
@@ -82,6 +94,9 @@ func (m *Model) View() string {
 		return ""
 	}
 	title := heading.Render("Operator") + "  " + m.mode + "  ·  threshold " + strconv.FormatFloat(m.threshold, 'f', -1, 64)
+	if m.session.Name != "" {
+		title += "  ·  " + m.session.Name
+	}
 	if m.cancel != nil {
 		return title + "\nWorking…  Ctrl+C to cancel\n"
 	}
@@ -121,11 +136,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cancel = nil
 		r := ev.result.Record
 		m.stats.Add(r)
+		var memoryErr error
 		if r.Selected != "" {
-			m.history.Commit(ev.query, ev.result.Answer)
+			memoryErr = m.commitAnswer(ev.query, ev.result.Answer)
 		}
 		m.logger.Info("turn completed", "mode", r.Mode, "route", r.Route, "selected", r.Selected, "duration", r.Total, "failed", r.Error != "")
 		text := format(ev.result, m.debug)
+		if memoryErr != nil {
+			text += "\nConversation update failed: " + clean(memoryErr.Error())
+		}
 		if ev.saveErr != nil {
 			text += "\nCould not save inference history: " + clean(ev.saveErr.Error())
 		}
@@ -154,9 +173,22 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if strings.HasPrefix(line, "/") {
 				return m, m.command(line)
 			}
+			if m.session.Name != "" {
+				if err := m.OpenSession(m.session.Name); err != nil {
+					return m, printLine(err.Error())
+				}
+			}
+			msgs, err := m.history.Prompt(line, m.session.Note, m.engine.Config.ContextBytes)
+			if err != nil {
+				return m, printLine(err.Error())
+			}
+			size := 0
+			for _, msg := range msgs {
+				size += len(msg.Content)
+			}
+			m.lastContext = fmt.Sprintf("Last request used %d message-content bytes and %d earlier turns.", size, len(msgs)/2)
 			ctx, cancel := context.WithCancel(m.ctx)
 			m.cancel = cancel
-			msgs := m.history.Prompt(line)
 			mode, t := m.mode, m.threshold
 			return m, tea.Batch(tea.Println(questionLine(line, m.width)), func() tea.Msg {
 				res := m.engine.Run(ctx, msgs, mode, t)
@@ -171,6 +203,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *Model) command(line string) tea.Cmd {
 	args := strings.Fields(line)
+	switch args[0] {
+	case "/session", "/sessions", "/context", "/note", "/recall":
+		return m.contextCommand(args[0], strings.TrimSpace(strings.TrimPrefix(line, args[0])))
+	}
 	if len(args) > 1 && args[0] != "/threshold" {
 		return printLine("Unexpected argument. Type /help for command usage.")
 	}
@@ -198,7 +234,9 @@ func (m *Model) command(line string) tea.Cmd {
 		m.debug = !m.debug
 		return printLine(fmt.Sprintf("Detailed metrics %t", m.debug))
 	case "/clear":
-		m.history.Clear()
+		if err := m.clearContext(); err != nil {
+			return printLine(err.Error())
+		}
 		return tea.Sequence(tea.ClearScreen, printLine("Conversation cleared."))
 	case "/history":
 		var b strings.Builder

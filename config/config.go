@@ -48,6 +48,7 @@ type Config struct {
 	Threshold    float64
 	Strategies   []Strategy
 	HistoryTurns int `yaml:"history_turns"`
+	ContextBytes int `yaml:"context_bytes"`
 	Database     string
 	Pricing      map[string]Price
 	Logging      struct{ File, Level string }
@@ -115,6 +116,9 @@ func (c Config) Validate() error {
 	}
 	if strings.TrimSpace(c.Local.Model) == "" || strings.TrimSpace(c.Cloud.Model) == "" {
 		return errors.New("model names are required")
+	}
+	if c.ContextBytes < 1 {
+		return errors.New("context_bytes must be positive")
 	}
 	if c.Local.Timeout <= 0 || c.Cloud.Timeout <= 0 || c.HistoryTurns < 0 {
 		return errors.New("timeouts must be positive and history_turns nonnegative")

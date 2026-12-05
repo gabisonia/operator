@@ -23,7 +23,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    Q[Question and accepted history] --> M{Mode}
+    Q[Question, pinned note and bounded accepted history] --> M{Mode}
     M -->|Auto or local| L[Generate buffered Ollama draft]
     M -->|Cloud only| C[Cloud Chat Completions]
     L -->|Success| V[Validate text and finish reason]
@@ -46,6 +46,12 @@ flowchart TD
 
 The UI submits one request at a time. The engine returns one final result; the completion action records its metadata in SQLite and the UI commits a successful answer to its bounded conversation. A write error is visible alongside the result. Cancellation propagates through HTTP requests and prevents a canceled local call from starting a cloud fallback. Failed turns, the self-evaluation prompt and rejected drafts stay outside the conversation.
 
+## Conversation context
+
+Operator assembles one provider-neutral transcript before routing. This keeps an accepted cloud answer available when the next turn returns to Ollama. The pinned SDK documents provider-specific session state, so Operator owns the shared conversation and passes explicit messages to each Agent Framework run. [Agent Framework Go session source](https://github.com/microsoft/agent-framework-go/blob/v0.3.1/agent/session.go)
+
+A named session stores its note and accepted question/answer pairs in SQLite. Before a request Operator reads a consistent snapshot of the latest configured number of turns. The byte budget drops older whole exchanges first. The pinned note is supplied at user priority alongside the current request. The full named transcript remains available for local substring search. A version check in the write transaction detects concurrent edits and clears. Reopen the session to reload after a conflict. Temporary sessions keep their transcript in process memory.
+
 ## Components
 
 ```mermaid
@@ -61,19 +67,19 @@ flowchart LR
     P --> AF[Microsoft Agent Framework]
     AF --> O[Ollama native adapter]
     AF --> C[OpenAI Chat Completions adapter]
-    UI --> DB[(SQLite metadata)]
+    UI --> DB[(SQLite records and named sessions)]
     E --> OT[OpenTelemetry spans]
 ```
 
 | Package | Responsibility |
 | --- | --- |
 | `cmd/operator` | Loads YAML, composes providers and evaluator, preloads Ollama, starts chat or benchmark. |
-| `internal/chat` | Shared provider contract, optional token evidence and bounded user/assistant pairs. |
+| `internal/chat` | Shared provider contract, optional token evidence, and prompt assembly from the current request, pinned note and recent complete turns. |
 | `internal/provider` | Maps conversation messages into framework messages, collects responses and extracts only reported metrics. |
 | `internal/evaluation` | Runs independent strategies and injects the scoring function. A trained classifier can replace `Pipeline.Score` using the same signals and missingness information. |
 | `internal/routing` | Pure decision function of mode, threshold, evaluation and local error. |
 | `internal/inference` | Executes each phase, measures duration and accounts for usage and estimated cost. |
-| `internal/persistence` | Inserts one metadata row per interactive request and retrieves recent rows across sessions. |
+| `internal/persistence` | Stores inference metadata and manages named session transcripts, pinned notes and transcript search in SQLite. |
 | `internal/ui`, `internal/benchmark` | Interactive and labeled-dataset entry points into the same engine. |
 | `config`, `internal/telemetry` | Validated YAML defaults, structured logging and optional file-exported OpenTelemetry traces. |
 

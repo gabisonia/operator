@@ -140,3 +140,120 @@ func TestConversationAcrossRoutesAndFailures(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 }
+
+func TestNamedMemoryAcrossRestartAndProviders(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.sqlite3")
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.HistoryTurns = 1
+	cfg.Strategies = []config.Strategy{{Name: "validation", Weight: 1}}
+	var messages []chat.Message
+	local := responder(func(_ context.Context, m []chat.Message) (chat.Answer, error) {
+		messages = m
+		return chat.Answer{Text: "local reply"}, nil
+	})
+	cloud := responder(func(_ context.Context, m []chat.Message) (chat.Answer, error) {
+		messages = m
+		if strings.HasSuffix(m[len(m)-1].Content, "simulate outage") {
+			return chat.Answer{}, errors.New("offline")
+		}
+		return chat.Answer{Text: "cloud reply"}, nil
+	})
+	engine := &inference.Engine{Config: cfg, Local: local, Cloud: cloud, Evaluator: evaluation.New(cfg.Strategies, nil)}
+	db, err := persistence.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(t.Context(), engine, db, slog.Default())
+	submit(t, m, "temporary memory")
+	names, err := db.Sessions(t.Context())
+	if err != nil || len(names) != 0 {
+		t.Fatal(names, err)
+	}
+	m.command("/session plan")
+	m.command("/note Use short replies.")
+	submit(t, m, "first detail")
+	submit(t, m, "second detail")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = persistence.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	m = New(t.Context(), engine, db, slog.Default())
+	if err := m.OpenSession("plan"); err != nil {
+		t.Fatal(err)
+	}
+	m.command("/cloud")
+	submit(t, m, "continue")
+	if len(messages) != 3 || messages[0].Content != "second detail" || messages[1].Content != "local reply" || !strings.Contains(messages[2].Content, "Use short replies.") || !strings.HasSuffix(messages[2].Content, "continue") {
+		t.Fatal(messages)
+	}
+	if failed := submit(t, m, "simulate outage").result; failed.Record.Selected != "" || failed.Record.Error == "" {
+		t.Fatal(failed)
+	}
+	failedTurns, err := db.Recall(t.Context(), "plan", "simulate outage")
+	if err != nil || len(failedTurns) != 0 {
+		t.Fatal(failedTurns, err)
+	}
+	matches, err := db.Recall(t.Context(), "plan", "FIRST DETAIL")
+	if err != nil || len(matches) != 1 || matches[0].Assistant != "local reply" {
+		t.Fatal(matches, err)
+	}
+	if err = m.OpenSession("other"); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.history.Messages()) != 0 || m.session.Note != "" {
+		t.Fatal(m.session)
+	}
+	matches, err = db.Recall(t.Context(), "other", "detail")
+	if err != nil || len(matches) != 0 {
+		t.Fatal(matches, err)
+	}
+	m.command("/session plan")
+	m.command("/clear")
+	state, err := db.OpenSession(t.Context(), "plan", 10)
+	if err != nil || len(state.Turns) != 0 || state.Note != "" {
+		t.Fatal(state, err)
+	}
+	names, err = db.Sessions(t.Context())
+	if err != nil || !reflect.DeepEqual(names, []string{"other", "plan"}) {
+		t.Fatal(names, err)
+	}
+}
+
+func TestStaleSessionCannotUndoClear(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.sqlite3")
+	db, err := persistence.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	second, err := persistence.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	a, err := db.OpenSession(t.Context(), "work", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := second.OpenSession(t.Context(), "work", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ClearSession(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.SaveSessionTurn(t.Context(), b, chat.Turn{User: "stale", Assistant: "old"}); err == nil {
+		t.Fatal("stale write succeeded")
+	}
+	matches, err := db.Recall(t.Context(), "work", "stale")
+	if err != nil || len(matches) != 0 {
+		t.Fatal(matches, err)
+	}
+}

@@ -7,7 +7,10 @@ func TestBoundedConversation(t *testing.T) {
 	h.Commit("one", "local")
 	h.Commit("two", "cloud")
 	h.Commit("three", "local")
-	got := h.Prompt("four")
+	got, err := h.Prompt("four", "", 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 5 || got[0].Content != "two" || got[1].Content != "cloud" || got[4].Role != "user" {
 		t.Fatal(got)
 	}
@@ -21,7 +24,29 @@ func TestBoundedConversation(t *testing.T) {
 	}
 	h = NewHistory(0)
 	h.Commit("one", "local")
-	if len(h.Prompt("two")) != 1 {
+	got, err = h.Prompt("two", "", 1024)
+	if err != nil || len(got) != 1 {
 		t.Fatal(h.Messages())
+	}
+}
+
+func TestContextBudgetKeepsWholeRecentTurnsAndPinnedNote(t *testing.T) {
+	h := NewHistory(5)
+	h.Commit("old", "old reply")
+	h.Commit("é", "🐟")
+	query := "next"
+	note := "metric units"
+	const wrapper = "Pinned user note:\nmetric units\n\nCurrent request:\nnext"
+	budget := len(wrapper) + len("é🐟")
+	got, err := h.Prompt(query, note, budget)
+	if err != nil || len(got) != 3 || got[0].Content != "é" || got[1].Role != "assistant" || got[2] != (Message{"user", wrapper}) {
+		t.Fatal(got, err)
+	}
+	got, err = h.Prompt(query, note, budget-1)
+	if err != nil || len(got) != 1 || got[0].Content != wrapper {
+		t.Fatal(got, err)
+	}
+	if _, err = h.Prompt(query, note, len(wrapper)-1); err == nil {
+		t.Fatal("oversized request accepted")
 	}
 }

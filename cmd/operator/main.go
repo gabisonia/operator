@@ -37,12 +37,14 @@ func run(ctx context.Context, args []string) (err error) {
 	}
 	fs := flag.NewFlagSet("operator", flag.ContinueOnError)
 	path := fs.String("config", "", "YAML file (defaults to ./operator.yaml when present)")
-	var dataset string
+	var dataset, sessionName string
 	if bench {
 		fs.StringVar(&dataset, "dataset", "", "labeled JSONL dataset")
+	} else {
+		fs.StringVar(&sessionName, "session", "", "create or resume a named conversation")
 	}
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "Usage: operator [-config file]\n       operator benchmark -dataset file [-config file]")
+		fmt.Fprintln(fs.Output(), "Usage: operator [-config file] [-session name]\n       operator benchmark -dataset file [-config file]")
 		fs.PrintDefaults()
 	}
 	if err = fs.Parse(args); errors.Is(err, flag.ErrHelp) {
@@ -121,6 +123,11 @@ func run(ctx context.Context, args []string) (err error) {
 	session, cancel := context.WithCancel(ctx)
 	defer cancel()
 	model := ui.New(session, e, db, logger)
+	if sessionName != "" {
+		if err := model.OpenSession(sessionName); err != nil {
+			return err
+		}
+	}
 	if _, err = tea.NewProgram(model, tea.WithoutSignalHandler()).Run(); err != nil {
 		return err
 	}

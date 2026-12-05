@@ -18,6 +18,7 @@ strategies:
   - {name: entropy, weight: 0.15}
   - {name: self, weight: 0.60}
 history_turns: 12
+context_bytes: 12000 # UTF-8 message content budget before provider formatting.
 # Empty selects history.sqlite3 under the user's configuration directory / operator.
 database: ""
 # USD per million text tokens. Set rates for your endpoint and billing tier.
