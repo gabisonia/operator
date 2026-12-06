@@ -38,6 +38,7 @@ type Call struct {
 }
 
 type ToolUse struct {
+	Timing      string        `json:"timing,omitempty"`
 	Name        string        `json:"name"`
 	Status      string        `json:"status"`
 	Request     *Call         `json:"request,omitempty"`
@@ -144,11 +145,26 @@ func (e *Engine) Run(ctx context.Context, msgs []chat.Message, mode string, thre
 	return e.RunWithMemory(ctx, msgs, mode, threshold, nil)
 }
 
-func (e *Engine) RunWithMemory(ctx context.Context, msgs []chat.Message, mode string, threshold float64, search tool.FuncTool) (result Result) {
+func (e *Engine) RunWithMemory(ctx context.Context, msgs []chat.Message, mode string, threshold float64, search tool.FuncTool) Result {
+	return e.run(ctx, msgs, mode, threshold, search, nil)
+}
+
+// RunSession chooses when to retrieve using the same scope for either timing.
+func (e *Engine) RunSession(ctx context.Context, msgs []chat.Message, mode string, threshold float64, query *memory.SessionQuery) Result {
+	if query == nil {
+		return e.Run(ctx, msgs, mode, threshold)
+	}
+	if e.Config.Memory.Timing == "before_invoke" {
+		return e.run(ctx, msgs, mode, threshold, nil, query)
+	}
+	return e.RunWithMemory(ctx, msgs, mode, threshold, memory.New(query.Reader, query.Name, query.Version))
+}
+
+func (e *Engine) run(ctx context.Context, msgs []chat.Message, mode string, threshold float64, search tool.FuncTool, before *memory.SessionQuery) (result Result) {
 	start := time.Now()
 	r := &result.Record
 	if search != nil {
-		r.Tool = &ToolUse{Name: memory.Name, Status: "offered"}
+		r.Tool = &ToolUse{Name: memory.Name, Status: "offered", Timing: "on_demand"}
 	}
 	turn := turn{msgs: msgs, search: search, usage: r.Tool, budget: e.Config.ContextBytes}
 	r.At = start.UTC()
@@ -163,10 +179,30 @@ func (e *Engine) RunWithMemory(ctx context.Context, msgs []chat.Message, mode st
 		}
 		span.End()
 	}()
+	if before != nil {
+		use := &ToolUse{Name: memory.Name, Timing: "before_invoke", Status: "searched"}
+		r.Tool = use
+		lookupCtx, lookupSpan := otel.Tracer("operator").Start(ctx, "memory.before_invoke")
+		started := time.Now()
+		enriched, ids, err := before.BeforeInvoke(lookupCtx, msgs, turn.budget)
+		use.Lookup = time.Since(started)
+		if err != nil {
+			use.Status = "failed"
+			lookupSpan.SetStatus(codes.Error, "lookup failed")
+		} else {
+			turn.msgs = enriched
+			use.TurnIDs = ids
+			for _, m := range enriched {
+				use.PromptBytes += len(m.Content)
+			}
+		}
+		lookupSpan.SetAttributes(attribute.Int("matches", len(ids)))
+		lookupSpan.End()
+	}
 	var a chat.Answer
 	var err error
 	var report evaluation.Report
-	if mode != "cloud" {
+	if mode != "cloud" && ctx.Err() == nil {
 		a, r.Local, err = turn.generate(ctx, "ollama", e.Config.Local.Model, e.Local)
 		if err == nil && ctx.Err() == nil {
 			evalCtx, evalSpan := otel.Tracer("operator").Start(ctx, "operator.evaluate")

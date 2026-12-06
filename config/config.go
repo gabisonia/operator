@@ -42,6 +42,7 @@ type Strategy struct {
 type Price struct{ Input, Output *float64 }
 
 type Memory struct {
+	Timing         string
 	Search         string
 	EmbeddingModel string `yaml:"embedding_model"`
 }
@@ -111,6 +112,9 @@ func endpoint(s string) bool {
 }
 
 func (c Config) Validate() error {
+	if c.Memory.Timing != "on_demand" && c.Memory.Timing != "before_invoke" {
+		return errors.New("memory.timing must be on_demand or before_invoke")
+	}
 	if c.Memory.Search != "keyword" && c.Memory.Search != "hybrid" {
 		return errors.New("memory.search must be keyword or hybrid")
 	}

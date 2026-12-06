@@ -58,7 +58,26 @@ A named session stores its note and accepted exchanges in SQLite. A transaction 
 
 Prompt assembly also compacts whole exchanges that exceed the current request’s byte budget. This extra compaction applies only to that request, so a shorter follow-up can use those turns verbatim. The summary takes up to one third of the space left after the question and pinned note. Each excerpt retains its source speaker. For long messages, selection favors sentences that share terms with the other side of the exchange and contain numeric details. Older excerpts expire as the summary fills. Local and cloud inference receive the same prompt. Named sessions keep the full transcript for local search.
 
-### Memory tool execution
+### Memory retrieval timing
+
+The UI binds the original question, active session and current turn version before submitting a turn. Temporary chats and chats with no visible history skip retrieval. The `memory.timing` setting controls when the engine searches, independently of keyword or hybrid ranking.
+
+```mermaid
+flowchart TD
+    Q[Eligible named chat] --> T{Retrieval timing}
+    T -->|on_demand| M[Model chooses whether to call search_memory]
+    M -->|Tool call| R[Search using model keywords]
+    M -->|Answer| E[Evaluate or deliver answer]
+    T -->|before_invoke| B[MAF text search with original question]
+    R --> P[Attach bounded quoted evidence]
+    B --> P
+    P --> A[Generate answer and reuse context on escalation]
+    A --> E
+```
+
+With `before_invoke`, the engine invokes the MAF text-search context provider once at the routing boundary, before the first model call. Only the current raw question goes into the SDK hook. Pinned notes, summaries and prompt formatting remain outside the search query. The lexical scorer uses the first 16 terms and hybrid search embeds the full question. The provider returns source excerpts as context. Operator folds them into the same byte-bounded prompt used for on-demand lookup. An empty result leaves the prompt intact. Lookup errors appear in execution metrics and the model can still answer from the original context. Cancellation stops the turn. [MAF text-search provider](https://github.com/microsoft/agent-framework-go/blob/v0.3.1/agent/textsearch/provider.go)
+
+### On-demand memory tool execution
 
 For a named session with recent history, Operator exposes a schema-only declaration of the Agent Framework function `search_memory` to the model. Native Ollama and OpenAI-compatible tool calls take the same path. The orchestrator validates the arguments with the framework, binds the session name and upper turn version, and runs a parameterized SQLite query. A turn ID is the stored exchange version within its session. Keyword matches are ranked by distinct terms matched and then recency.
 

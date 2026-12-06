@@ -13,7 +13,6 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/microsoft/agent-framework-go/tool"
 
 	"operator/config"
 	"operator/internal/chat"
@@ -203,12 +202,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.cancel = cancel
 			m.activity = "Working…"
 			mode, t := m.mode, m.threshold
-			var search tool.FuncTool
+			var search *memory.SessionQuery
 			if m.session.Name != "" && len(m.history.Messages()) > 0 {
-				search = memory.New(m.repo, m.session.Name, m.session.Version)
+				search = &memory.SessionQuery{Reader: m.repo, Name: m.session.Name, Version: m.session.Version, Question: line}
 			}
 			return m, tea.Batch(tea.Println(questionLine(line, m.width)), func() tea.Msg {
-				res := m.engine.RunWithMemory(ctx, msgs, mode, t, search)
+				res := m.engine.RunSession(ctx, msgs, mode, t, search)
 				return finished{line, res, m.repo.Save(context.Background(), res.Record)}
 			})
 		}
@@ -321,6 +320,9 @@ func format(res inference.Result, debug bool) string {
 	fmt.Fprintf(&b, "\n\n%s", heading.Render("Execution"))
 	if t := r.Tool; t != nil {
 		fmt.Fprintf(&b, "\n  %s    %s", t.Name, t.Status)
+		if t.Timing == "before_invoke" {
+			b.WriteString(" before answering")
+		}
 		if t.Status == "searched" || t.Status == "failed" {
 			fmt.Fprintf(&b, " · lookup %s · turn IDs %v", inference.Elapsed(t.Lookup), t.TurnIDs)
 		}

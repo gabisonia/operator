@@ -186,9 +186,12 @@ func (s *Store) Sessions(ctx context.Context) ([]string, error) {
 // recency. Excerpts start near a hit even when the source message is long.
 func (s *Store) SearchTurns(ctx context.Context, name string, version int64, query string) ([]memory.Match, error) {
 	terms := strings.FieldsFunc(strings.ToLower(query), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-	if len(terms) == 0 || len(terms) > 16 {
-		return nil, errors.New("use a short search keyword or phrase")
+	if len(terms) == 0 {
+		return nil, nil
 	}
+	// Bound the SQL work for full questions. The hybrid embedder still sees
+	// the original text, including words beyond this lexical window.
+	terms = terms[:min(len(terms), 16)]
 	values := strings.TrimSuffix(strings.Repeat("(?),", len(terms)), ",")
 	args := make([]any, 0, len(terms)+2)
 	for _, term := range terms {

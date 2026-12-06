@@ -86,12 +86,15 @@ def capture_drafts(upstream):
             thread.join()
 
 
-def terminal_turn(binary, config, env, prompt):
+def terminal_turn(binary, config, env, prompt, *, session=None):
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 60, 200, 0, 0))
+        command = [binary, "-config", config]
+        if session is not None:
+            command.extend(["-session", session])
         process = subprocess.Popen(
-            [binary, "-config", config], stdin=slave, stdout=slave, stderr=slave, env=env
+            command, stdin=slave, stdout=slave, stderr=slave, env=env
         )
     except BaseException:
         os.close(master)

@@ -18,6 +18,7 @@ strategies:
   - {name: entropy, weight: 0.15}
   - {name: self, weight: 0.60}
 memory:
+  timing: on_demand # before_invoke searches once before answering in eligible named chats.
   search: keyword # hybrid adds local embedding search to the memory tool.
   embedding_model: nomic-embed-text
 history_turns: 12

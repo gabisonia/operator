@@ -75,6 +75,10 @@ func TestMemoryToolSearchSnapshot(t *testing.T) {
 	if err != nil || len(hits) != 1 || hits[0].ID != 1 {
 		t.Fatal(hits, err)
 	}
+	hits, err = db.SearchTurns(ctx, "work", 1, "launch "+strings.Repeat("extra ", 30))
+	if err != nil || len(hits) != 1 || hits[0].ID != 1 {
+		t.Fatal(hits, err)
+	}
 	hits, err = db.SearchTurns(ctx, "work", 2, "launch rain")
 	if err != nil || len(hits) != 2 || hits[0].ID != 1 {
 		t.Fatal(hits, err)

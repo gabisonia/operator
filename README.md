@@ -120,9 +120,9 @@ Open `/session trip` on a later launch to continue. Each request reserves space 
 
 Older accepted turns remain searchable with `/recall TEXT` inside their named session. Recall displays up to five matching exchanges with 500-character excerpts per message. Summaries are lossy. Use `/note` for details that should always be included. Starting another session switches context immediately. A temporary conversation lasts until switching sessions or exiting.
 
-### Model-initiated memory search
+### Memory search in named chats
 
-In a named chat, ask a question such as *“Why did we reschedule the release?”* Once the session has an accepted turn, Operator offers the model the read-only `search_memory` tool. A model can answer directly or request a search. The default keyword retriever returns up to three matching turns from that session. The answer and any cloud escalation receive the matching excerpts within the configured context budget. Set `history_turns: 0` to disable automatic memory search as well as past context. You can still search manually with `/recall TEXT`.
+In a named chat, ask a question such as *“Why did we reschedule the release?”* By default, once the session has an accepted turn, Operator offers the model the read-only `search_memory` tool. A model can answer directly or request a search. The default keyword retriever returns up to three matching turns from that session. The answer and any cloud escalation receive the matching excerpts within the configured context budget. Set `history_turns: 0` to disable automatic memory search as well as past context. You can still search manually with `/recall TEXT`.
 
 The **Execution** section shows the tool decision, matched turn IDs, retrieval time and the model call that requested it. The answer header identifies the model that delivered the reply. Tool arguments and retrieved text stay out of inference metadata.
 
@@ -137,6 +137,19 @@ memory:
 ```
 
 With Aspire, restart the AppHost to provision the embedding model. For standalone use, run `ollama pull nomic-embed-text` on the Ollama server configured under `local.endpoint`. The first lookup indexes existing accepted turns in that named chat. Subsequent lookups reuse the SQLite vectors and index newly saved turns. If the embedding provider is unavailable, chat uses keyword results and writes a warning when file logging is enabled. Manual `/recall TEXT` always performs a literal search.
+
+### Search before answering
+
+Set `memory.timing: before_invoke` in `operator.yaml` to search the active named chat once using your original question. The CLI shows **searched before answering**, lookup time and the IDs supplied to the model. A local draft, its judge and any cloud fallback share that evidence. A lookup can also bring saved excerpts into a standalone question, including when cloud mode or escalation sends that question to a cloud provider.
+
+```yaml
+memory:
+  timing: before_invoke
+  search: hybrid
+  embedding_model: nomic-embed-text
+```
+
+Timing and ranking are independent. Use `search: keyword` to try this without an embedding model, or `timing: on_demand` to let the model decide when and what to search. Both timings require a named chat with recent history. Start one with `/session NAME`. [Live CLI comparison](docs/benchmarks/memory-timing.md)
 
 ### Benchmarking memory recall
 
