@@ -11,7 +11,7 @@ func TestLoad(t *testing.T) {
 	t.Setenv("OPERATOR_OLLAMA_ENDPOINT", "")
 	t.Setenv("OPERATOR_CLOUD_ENDPOINT", "")
 	c, e := Load("")
-	if e != nil || c.Mode != "auto" || c.Local.KeepAlive != "-1" || c.Local.Hosting != "docker" {
+	if e != nil || c.Mode != "auto" || c.Local.KeepAlive != "-1" || c.Local.Hosting != "docker" || c.Memory.Search != "keyword" || c.Memory.EmbeddingModel != "nomic-embed-text" {
 		t.Fatal(c, e)
 	}
 	p := filepath.Join(t.TempDir(), "operator.yaml")
@@ -29,7 +29,7 @@ func TestLoad(t *testing.T) {
 	if e != nil || len(c.Strategies) != 1 || c.Local.Timeout != 3*time.Second || c.Local.Model == "" || c.Local.Hosting != "native" {
 		t.Fatal(c, e)
 	}
-	for _, s := range []string{"context_bytes: 0", "context_bytes: -5", "threshold: .nan", "threshold: 1.1", "mode: hybrid", "local: {endpoint: file:///a}", "cloud: {api_key: secret}", "local: {keep_alive: 0}", "cloud: {timeout: -2s}", "strategies: [{name: self, weight: 1}]", "strategies: [{name: validation, weight: 0}]", "strategies: [{name: validation, weight: 1}, {name: validation, weight: 1}]", "history_turns: -1", "pricing: {small: {input: 0}}", "mode: auto\n---\nmode: local"} {
+	for _, s := range []string{"memory: {search: unknown}", "memory: {search: hybrid, embedding_model: ''}", "context_bytes: 0", "context_bytes: -5", "threshold: .nan", "threshold: 1.1", "mode: hybrid", "local: {endpoint: file:///a}", "cloud: {api_key: secret}", "local: {keep_alive: 0}", "cloud: {timeout: -2s}", "strategies: [{name: self, weight: 1}]", "strategies: [{name: validation, weight: 0}]", "strategies: [{name: validation, weight: 1}, {name: validation, weight: 1}]", "history_turns: -1", "pricing: {small: {input: 0}}", "mode: auto\n---\nmode: local"} {
 		if _, err := load(s); err == nil {
 			t.Errorf("accepted %s", s)
 		}

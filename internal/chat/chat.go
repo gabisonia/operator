@@ -3,8 +3,11 @@ package chat
 
 import (
 	"context"
-	"slices"
 	"time"
+
+	"github.com/microsoft/agent-framework-go/agent"
+	"github.com/microsoft/agent-framework-go/agent/compaction"
+	"github.com/microsoft/agent-framework-go/message"
 
 	"github.com/microsoft/agent-framework-go/tool"
 )
@@ -15,14 +18,28 @@ type Message struct {
 }
 
 type History struct {
-	turns   []Message
+	session agent.Session
 	limit   int
 	summary Summary
 }
 
 func NewHistory(limit int) *History { return &History{limit: limit} }
 
-func (h *History) Messages() []Message { return slices.Clone(h.turns) }
+func (h *History) Messages() []Message {
+	// Only Commit writes this private SDK session, using the native history type.
+	turns, _ := h.session.InMemoryHistory("")
+	var out []Message
+	for _, m := range turns {
+		out = append(out, Message{Role: string(m.Role), Content: m.String()})
+	}
+	return out
+}
+
+func (m Message) FrameworkMessage() *message.Message {
+	msg := message.NewText(m.Content)
+	msg.Role = message.Role(m.Role)
+	return msg
+}
 
 // Turn contains one accepted exchange.
 type Turn struct {
@@ -46,17 +63,27 @@ func (h *History) Restore(turns []Message, summary Summary) {
 }
 
 func (h *History) Commit(query, answer string) {
-	h.turns = append(h.turns, Message{"user", query}, Message{"assistant", answer})
-	if len(h.turns)/2 > h.limit {
-		if h.limit > 0 {
-			h.summary.Add(h.turns[0].Content, h.turns[1].Content)
-		}
-		h.turns = slices.Clone(h.turns[2:])
+	if h.limit <= 0 {
+		return
 	}
+	turns, _ := h.session.InMemoryHistory("")
+	turns = append(turns, Message{"user", query}.FrameworkMessage(), Message{"assistant", answer}.FrameworkMessage())
+	if len(turns)/2 > h.limit {
+		window := compaction.SlidingWindowStrategy{Trigger: compaction.TurnsExceed(h.limit), MinimumPreservedTurns: &h.limit}
+		index := compaction.CreateMessageIndex(turns, nil)
+		// SlidingWindowStrategy operates synchronously on the index.
+		_, _ = window.Compact(context.Background(), index)
+		retained := index.IncludedMessages()
+		for i := 0; i+1 < len(turns)-len(retained); i += 2 {
+			h.summary.Add(turns[i].String(), turns[i+1].String())
+		}
+		turns = retained
+	}
+	_ = h.session.SetInMemoryHistory("", turns)
 }
 
 func (h *History) Clear() {
-	h.turns = nil
+	h.session = agent.Session{}
 	h.summary = Summary{}
 }
 
@@ -77,7 +104,15 @@ type Usage struct {
 	Generation time.Duration `json:"generation_ns,omitempty"`
 }
 
+type Review struct {
+	Check    string   `json:"check"`
+	Grounded *bool    `json:"grounded"`
+	Verdict  string   `json:"verdict"`
+	Score    *float64 `json:"score"`
+}
+
 type Answer struct {
+	Review              *Review
 	Text, Model, Finish string
 	Usage               Usage
 	Tokens              []Token

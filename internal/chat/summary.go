@@ -2,7 +2,7 @@ package chat
 
 import (
 	"fmt"
-	"slices"
+
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -120,9 +120,10 @@ func (h *History) Prompt(query, note string, budget int) ([]Message, PromptInfo,
 	if room < 0 {
 		return nil, PromptInfo{}, fmt.Errorf("current request and pinned note exceed the %d-byte context budget", budget)
 	}
-	start, used := len(h.turns), 0
+	turns := h.Messages()
+	start, used := len(turns), 0
 	for start >= 2 {
-		n := len(h.turns[start-2].Content) + len(h.turns[start-1].Content)
+		n := len(turns[start-2].Content) + len(turns[start-1].Content)
 		if used+n > room {
 			break
 		}
@@ -141,14 +142,14 @@ func (h *History) Prompt(query, note string, budget int) ([]Message, PromptInfo,
 		if limit >= 32 {
 			s := h.summary
 			for i := 0; i < start; i += 2 {
-				s.Add(h.turns[i].Content, h.turns[i+1].Content)
+				s.Add(turns[i].Content, turns[i+1].Content)
 			}
 			for {
 				included = Summary{Text: s.forPrompt(limit), Turns: s.Turns}
 				if used+len(label)+len(included.Text)+len(separator) <= room {
 					break
 				}
-				u, a := h.turns[start].Content, h.turns[start+1].Content
+				u, a := turns[start].Content, turns[start+1].Content
 				s.Add(u, a)
 				used -= len(u) + len(a)
 				start += 2
@@ -156,7 +157,7 @@ func (h *History) Prompt(query, note string, budget int) ([]Message, PromptInfo,
 			current = label + included.Text + separator + current
 		}
 	}
-	msgs := append(slices.Clone(h.turns[start:]), Message{"user", current})
+	msgs := append(turns[start:], Message{"user", current})
 	return msgs, PromptInfo{Bytes: used + len(current), RecentTurns: (len(msgs) - 1) / 2, Summary: included}, nil
 }
 

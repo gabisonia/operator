@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/microsoft/agent-framework-go/agent"
+	"github.com/microsoft/agent-framework-go/format"
 	"github.com/microsoft/agent-framework-go/message"
 	"github.com/microsoft/agent-framework-go/tool"
 
@@ -48,8 +49,22 @@ const reviewFormat = `{
 
 // NewOllamaJudge requests reproducible JSON reviews without collecting token evidence for the review itself.
 func NewOllamaJudge(c config.Local) *Ollama {
-	p := NewOllama(c, false)
-	p.judge = true
+	p := &Ollama{config: c, http: &http.Client{Timeout: c.Timeout}, judge: true}
+	p.agent = agent.New(agent.ProviderConfig{
+		ProviderName: "ollama", Run: p.invoke,
+		Format: func(any) (format.ResponseFormat, error) {
+			return format.ResponseFormat{Kind: "json", Name: "review", Schema: json.RawMessage(reviewFormat)}, nil
+		},
+		Unmarshal: func(_ format.ResponseFormat, data []byte, dest any) error {
+			// An incomplete assessment still carries measurable inference usage.
+			// Leave the review empty for evaluation to reject as a whole.
+			var decoded chat.Review
+			if err := json.Unmarshal(data, &decoded); err == nil {
+				*dest.(*chat.Review) = decoded
+			}
+			return nil
+		},
+	}, agent.Config{})
 	return p
 }
 
@@ -181,7 +196,12 @@ func (p *Ollama) invoke(ctx context.Context, msgs []*message.Message, opts ...ag
 			}
 		}
 		if p.judge {
-			req.Format = json.RawMessage(reviewFormat)
+			f, ok := agent.GetOption(opts, agent.WithResponseFormat)
+			if !ok {
+				yield(nil, errors.New("missing judge response format"))
+				return
+			}
+			req.Format = f.Schema.(json.RawMessage)
 			req.Options = map[string]int{"temperature": 0, "num_predict": 192}
 		}
 		for _, m := range msgs {
@@ -212,10 +232,16 @@ func (p *Ollama) Generate(ctx context.Context, msgs []chat.Message) (chat.Answer
 func (p *Ollama) GenerateWithTool(ctx context.Context, msgs []chat.Message, schema tool.SchemaTool) (chat.Answer, error) {
 	ctx, cancel := context.WithTimeout(ctx, p.config.Timeout)
 	defer cancel()
-	r, err := run(ctx, p.agent, msgs, schema)
+	var review *chat.Review
+	var opts []agent.Option
+	if p.judge {
+		review = new(chat.Review)
+		opts = append(opts, agent.WithStructuredOutput(review))
+	}
+	r, err := run(ctx, p.agent, msgs, schema, opts...)
 	unavailable := errors.Is(err, errTools)
 	if unavailable {
-		r, err = run(ctx, p.agent, msgs, nil)
+		r, err = run(ctx, p.agent, msgs, nil, opts...)
 	}
 	if err != nil {
 		return chat.Answer{}, err
@@ -228,5 +254,5 @@ func (p *Ollama) GenerateWithTool(ctx context.Context, msgs []chat.Message, sche
 	for _, c := range raw.Message.Calls {
 		calls = append(calls, chat.ToolCall{Name: c.Function.Name, Arguments: string(c.Function.Arguments)})
 	}
-	return chat.Answer{ToolCalls: calls, ToolsUnavailable: unavailable, Text: r.String(), Model: raw.Model, Finish: r.FinishReason, Tokens: raw.Tokens, Usage: chat.Usage{Input: raw.Input, Output: raw.Output, Generation: raw.Duration}}, nil
+	return chat.Answer{Review: review, ToolCalls: calls, ToolsUnavailable: unavailable, Text: r.String(), Model: raw.Model, Finish: r.FinishReason, Tokens: raw.Tokens, Usage: chat.Usage{Input: raw.Input, Output: raw.Output, Generation: raw.Duration}}, nil
 }

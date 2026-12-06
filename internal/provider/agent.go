@@ -3,22 +3,20 @@ package provider
 
 import (
 	"context"
-	"github.com/microsoft/agent-framework-go/tool"
 
 	"github.com/microsoft/agent-framework-go/agent"
 	"github.com/microsoft/agent-framework-go/message"
+	"github.com/microsoft/agent-framework-go/tool"
 
 	"operator/internal/chat"
 )
 
-func run(ctx context.Context, a *agent.Agent, transcript []chat.Message, schema tool.SchemaTool) (*agent.Response, error) {
+func run(ctx context.Context, a *agent.Agent, transcript []chat.Message, schema tool.SchemaTool, extra ...agent.Option) (*agent.Response, error) {
 	messages := make([]*message.Message, 0, len(transcript))
 	for _, m := range transcript {
-		msg := message.NewText(m.Content)
-		msg.Role = message.Role(m.Role)
-		messages = append(messages, msg)
+		messages = append(messages, m.FrameworkMessage())
 	}
-	opts := []agent.Option{agent.Stream(false)}
+	opts := append([]agent.Option{agent.Stream(false)}, extra...)
 	if schema != nil {
 		// A schema-only declaration returns tool calls to the orchestrator.
 		opts = append(opts, agent.WithTool(struct{ tool.SchemaTool }{schema}))

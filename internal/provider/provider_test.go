@@ -135,3 +135,35 @@ func TestOllamaWithoutToolsStillAnswers(t *testing.T) {
 		t.Fatal(a, err, requests.Load())
 	}
 }
+
+func TestJudgeStructuredReviewAndUsage(t *testing.T) {
+	for _, valid := range []bool{true, false} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var request ollamaRequest
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+				return
+			}
+			var schema struct{ Required []string }
+			if err := json.Unmarshal(request.Format, &schema); err != nil || len(schema.Required) != 4 {
+				t.Errorf("missing review schema: %s", request.Format)
+			}
+			review := `{"grounded":true,"score":0.8,"check":"matches","verdict":"supported"}`
+			if !valid {
+				review = `{"score":0.8,"grounded":42}`
+			}
+			fmt.Fprintf(w, `{"done":true,"done_reason":"stop","eval_count":9,"message":{"content":%q}}`, review)
+		}))
+		a, err := NewOllamaJudge(localConfig(server.URL)).Generate(t.Context(), prompt)
+		server.Close()
+		if err != nil || a.Review == nil || a.Usage.Output == nil || *a.Usage.Output != 9 {
+			t.Fatal(a, err)
+		}
+		if valid && (a.Review.Score == nil || *a.Review.Score != 0.8 || a.Review.Verdict != "supported") {
+			t.Fatal(a.Review)
+		}
+		if !valid && a.Review.Score != nil {
+			t.Fatal("partial review escaped decoding", a.Review)
+		}
+	}
+}

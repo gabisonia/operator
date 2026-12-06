@@ -23,41 +23,9 @@ func RunMemory(ctx context.Context, e *inference.Engine, w io.Writer) error {
 		return err
 	}
 	defer db.Close()
-	state, err := db.OpenSession(ctx, "fixture", 1)
+	state, h, err := memoryFixture(ctx, db)
 	if err != nil {
 		return err
-	}
-	save := func(q, a string) error {
-		if err := db.SaveSessionTurn(ctx, state, chat.Turn{User: q, Assistant: a}); err != nil {
-			return err
-		}
-		state.Version++
-		return nil
-	}
-	for _, fact := range memoryFacts {
-		if err := save(fact, "Understood."); err != nil {
-			return err
-		}
-	}
-	filler := chat.NewHistory(1)
-	for i := 1; i <= 24; i++ {
-		q := fmt.Sprintf("Inventory entry %02d. ", i) + strings.Repeat("Count the brass washers in this drawer. ", 3)
-		const reply = "There are four washers."
-		filler.Commit(q, reply)
-		if err := save(q, reply); err != nil {
-			return err
-		}
-	}
-	state, err = db.OpenSession(ctx, state.Name, 1)
-	if err != nil {
-		return err
-	}
-	h := chat.NewHistory(1)
-	h.Restore(state.Turns, state.Summary)
-	// Compare with a filler-only history so even partial source excerpts
-	// leaking into the raw window or summary invalidate the experiment.
-	if !slices.Equal(h.Messages(), filler.Messages()) || h.Summary().Text != filler.Summary().Text {
-		return fmt.Errorf("fixture leaked source material into the prompt")
 	}
 	var choices, hits, citations, offAnswers, onAnswers, latest, abstentions tally
 	var failures int
@@ -147,3 +115,43 @@ func (t *tally) add(ok bool) {
 }
 
 func (t tally) String() string { return fmt.Sprintf("%d/%d", t.passed, t.total) }
+
+func memoryFixture(ctx context.Context, db *persistence.Store) (chat.Session, *chat.History, error) {
+	state, err := db.OpenSession(ctx, "fixture", 1)
+	if err != nil {
+		return chat.Session{}, nil, err
+	}
+	save := func(q, a string) error {
+		if err := db.SaveSessionTurn(ctx, state, chat.Turn{User: q, Assistant: a}); err != nil {
+			return err
+		}
+		state.Version++
+		return nil
+	}
+	for _, fact := range memoryFacts {
+		if err := save(fact, "Understood."); err != nil {
+			return chat.Session{}, nil, err
+		}
+	}
+	filler := chat.NewHistory(1)
+	for i := 1; i <= 24; i++ {
+		q := fmt.Sprintf("Inventory entry %02d. ", i) + strings.Repeat("Count the brass washers in this drawer. ", 3)
+		const reply = "There are four washers."
+		filler.Commit(q, reply)
+		if err := save(q, reply); err != nil {
+			return chat.Session{}, nil, err
+		}
+	}
+	state, err = db.OpenSession(ctx, state.Name, 1)
+	if err != nil {
+		return chat.Session{}, nil, err
+	}
+	h := chat.NewHistory(1)
+	h.Restore(state.Turns, state.Summary)
+	// Compare with a filler-only history so even partial source excerpts
+	// leaking into the raw window or summary invalidate the experiment.
+	if !slices.Equal(h.Messages(), filler.Messages()) || h.Summary().Text != filler.Summary().Text {
+		return chat.Session{}, nil, fmt.Errorf("fixture leaked source material into the prompt")
+	}
+	return state, h, nil
+}

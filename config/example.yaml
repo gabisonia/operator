@@ -17,6 +17,9 @@ strategies:
   - {name: logprob, weight: 0.25}
   - {name: entropy, weight: 0.15}
   - {name: self, weight: 0.60}
+memory:
+  search: keyword # hybrid adds local embedding search to the memory tool.
+  embedding_model: nomic-embed-text
 history_turns: 12
 context_bytes: 12000 # UTF-8 message content budget before provider formatting.
 # Empty selects history.sqlite3 under the user's configuration directory / operator.

@@ -63,10 +63,17 @@ func (c memoryCase) answerOK(result inference.Result) bool {
 // requested output format. A guessed citation or an extra wrong ID fails.
 func (c memoryCase) citationOK(result inference.Result) bool {
 	t := result.Record.Tool
-	if c.target == 0 || t == nil || !slices.Contains(t.TurnIDs, c.target) {
+	if t == nil {
 		return false
 	}
-	citations := turnCitation.FindAllStringSubmatch(result.Answer, -1)
+	return c.supportedCitation(result.Answer, t.TurnIDs)
+}
+
+func (c memoryCase) supportedCitation(answer string, ids []int64) bool {
+	if c.target == 0 || !slices.Contains(ids, c.target) {
+		return false
+	}
+	citations := turnCitation.FindAllStringSubmatch(answer, -1)
 	for _, id := range citations {
 		if id[1] != strconv.FormatInt(c.target, 10) {
 			return false

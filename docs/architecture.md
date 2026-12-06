@@ -11,6 +11,8 @@ flowchart LR
     Host[Go AppHost] --> Ollama[Docker or native Ollama]
     Ollama --- Volume[(Model weights)]
     Ollama --> Model[Configured model ready]
+    Ollama -->|Hybrid search enabled| Embeddings[Memory embedding model]
+    Embeddings --> Chat
     Model --> Chat[Go chat terminal]
     Model --> Bench[On-demand Go benchmark]
     Chat -->|Escalation| Cloud[External cloud API]
@@ -50,9 +52,9 @@ Model selection lives in the running CLI. When `/local MODEL` succeeds, the UI a
 
 ## Conversation context
 
-Operator assembles one provider-neutral transcript before routing. This keeps an accepted cloud answer available when the next turn returns to Ollama. The pinned SDK documents provider-specific session state, so Operator owns the shared conversation and passes explicit messages to each Agent Framework run. [Agent Framework Go session source](https://github.com/microsoft/agent-framework-go/blob/v0.3.1/agent/session.go)
+Operator assembles one provider-neutral transcript before routing. This keeps an accepted cloud answer available when the next turn returns to Ollama. A provider-neutral MAF session holds the accepted user and assistant messages. Operator commits the selected answer to that session after routing, then passes its bounded transcript to each inference run. This keeps draft generation and judge calls out of shared memory. [Agent Framework Go session source](https://github.com/microsoft/agent-framework-go/blob/v0.3.1/agent/session.go)
 
-A named session stores its note and accepted exchanges in SQLite. A transaction reads the recent window and updates a rolling summary through the last older turn’s version. Existing transcripts are summarized on first use. Later requests reuse the checkpoint and process newly displaced turns. Increasing the history window rebuilds the relevant prefix from the original transcript. Version checks on user writes protect concurrent edits and clears. Temporary sessions maintain the same summary in memory.
+A named session stores its note and accepted exchanges in SQLite. A transaction reads the recent window and updates a rolling summary through the last older turn’s version. Existing transcripts are summarized on first use. Later requests reuse the checkpoint and process newly displaced turns. Increasing the history window rebuilds the relevant prefix from the original transcript. Version checks on user writes protect concurrent edits and clears. For active chats, MAF’s sliding-window strategy selects the complete exchanges to retain at the configured turn limit. Operator adds displaced exchanges to its rolling excerpt summary. Temporary sessions keep that summary in memory.
 
 Prompt assembly also compacts whole exchanges that exceed the current request’s byte budget. This extra compaction applies only to that request, so a shorter follow-up can use those turns verbatim. The summary takes up to one third of the space left after the question and pinned note. Each excerpt retains its source speaker. For long messages, selection favors sentences that share terms with the other side of the exchange and contain numeric details. Older excerpts expire as the summary fills. Local and cloud inference receive the same prompt. Named sessions keep the full transcript for local search.
 
@@ -62,16 +64,39 @@ For a named session with recent history, Operator exposes a schema-only declarat
 
 After a lookup, Operator labels the excerpts as quoted evidence and issues an answer call with tools disabled. The evaluator and any cloud fallback receive that same evidence. The byte budget prioritizes the assembled current message, followed by retrieved excerpts and recent whole exchanges. An empty result tells the model the query found no matching turn. Inference metadata includes tool status, turn IDs, elapsed time and measured model usage. Cloud estimates include both cloud calls when the cloud model requests the search. Temporary chats follow the ordinary model path.
 
+### Hybrid memory retrieval
+
+The default `memory.search: keyword` path uses SQLite alone. With `hybrid`, MAF’s `openaiprovider.NewEmbeddingGenerator` sends batches to the configured Ollama server’s `/v1/embeddings` endpoint. The Nomic model receives separate query and document prefixes. The tool keeps the same arguments, session scope, and upper turn version. [MAF embedding adapter](https://github.com/microsoft/agent-framework-go/blob/v0.3.1/provider/openaiprovider/embedding.go)
+
+```mermaid
+flowchart LR
+    Tool[Bound search_memory request] --> K[SQLite keyword ranking]
+    Tool --> V[Hybrid mode]
+    V -->|Query and uncached turns| M[MAF embedding generator on Ollama]
+    M --> C[(SQLite turn vectors)]
+    C --> S[Cosine ranking within session and version]
+    K --> F[Interleave ranks and keep three distinct turns]
+    S --> F
+    F --> A[Bounded evidence for the answer]
+```
+
+On the first hybrid lookup, Operator indexes the first 512 characters of each speaker’s message in batches of up to 16 accepted turns. It caches float32 vectors by session, turn version, embedding endpoint, model name and input-format version. Embedding calls run outside SQLite transactions. A cache write verifies that the source turn still exists. Clearing a session deletes its vectors in the same transaction as its transcript.
+
+Operator scans the scoped vectors and keeps the three highest cosine scores at or above 0.5, breaking ties by recency. It alternates keyword and semantic ranks, starting with the strongest literal hit, and returns up to three unique turns. Semantic-only hits expose the first 260 characters per speaker. The similarity cutoff is an experimental retrieval setting. Chat falls back to lexical retrieval on embedding failure. The paired benchmark propagates that failure so the hybrid measurements always include a working embedding provider.
+
 ## Components
 
 ```mermaid
 flowchart LR
-    UI[Bubble Tea and Lip Gloss] --> H[Conversation window]
+    UI[Bubble Tea and Lip Gloss] -->|Commit accepted turn| H[MAF session memory]
+    H --> W[MAF sliding window and Operator rolling summary]
+    W -->|Bounded conversation| E
     UI --> E[Inference engine]
     BM[JSONL benchmark] --> E
+    BM <-->|Restore or save aggregate report| CP[(Optional MAF filesystem checkpoints)]
     E --> P[Provider interface]
     E --> EV[Evaluation pipeline]
-    EV -->|Local self-evaluation| P
+    EV -->|Structured local review| P
     EV --> SC[Composite scorer]
     E --> RT[Routing policy]
     P --> AF[Microsoft Agent Framework]
@@ -106,10 +131,14 @@ Startup uses Ollama’s empty `/api/generate` request. Native `/api/chat` expose
 | Validation | Empty text or an explicit finish reason other than `stop` vetoes the draft. For prose procedures with multiple numbered step headings, a reference such as “from Step 4” triggers review if the draft never defines that step. A short answer can pass. Validation has zero numerical weight by default. |
 | Log probability | Exponentiate the mean natural log probability of the emitted tokens. A high value indicates the model readily predicted those tokens. |
 | Entropy | At each position, use the reported top-k probabilities and one bucket containing their remaining mass. Compute Shannon entropy divided by `ln(k+1)`. The score is one minus the mean normalized entropy. Grouping the tail loses information about uncertainty within that tail. |
-| Self-evaluation | A separate local call checks the candidate against the request and returns a concrete check, whether the conclusion follows from the evidence, a verdict and a routing score. The Ollama judge uses a JSON schema, temperature zero and a 192-token output limit. An unsubstantiated conclusion, an incorrect or uncertain verdict, an unavailable judge or an incomplete review sends automatic mode to the cloud. The same model can still endorse an erroneous answer. |
+| Self-evaluation | A separate local call checks the candidate against the request and returns a concrete check, whether the conclusion follows from the evidence, a verdict and a routing score. The Ollama judge uses MAF structured output to request its JSON schema and decode a typed review, with temperature zero and a 192-token output limit. An unsubstantiated conclusion, an incorrect or uncertain verdict, an unavailable judge or an incomplete review sends automatic mode to the cloud. The same model can still endorse an erroneous answer. |
 | Composite | Sum each available value times its weight and divide by the sum of available positive weights. The default positive weights are 0.25 for log probability, 0.15 for entropy and 0.60 for self-evaluation. |
 
 Missing token evidence contributes neither a value nor a weight. An explicit review failure takes precedence over the composite score. For example, if both token strategies are unavailable, a valid self-evaluation of 0.65 yields a composite of 0.65. At the default 0.70 threshold that draft escalates. Equality accepts. Automatic mode also escalates when all weighted signals are unavailable, validation fails or the local provider errors. Local-only mode can return a valid draft below threshold, and it reports an error when local inference or validation fails. Cloud-only mode skips both local stages.
+
+## Benchmark checkpoints
+
+With `benchmark -checkpoint-dir DIR`, Operator hashes the ordered dataset rows and resolved configuration to identify the run in MAF’s filesystem checkpoint store. After each completed row, it saves the aggregate report, including counters, latency and cost. On resume, the saved request count identifies the next row. An interruption before a row’s checkpoint is written can cause that row’s inference to run again.
 
 ## Reading the measurements
 

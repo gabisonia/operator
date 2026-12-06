@@ -144,6 +144,9 @@ func (s *Store) SetSessionNote(ctx context.Context, state chat.Session, note str
 
 func (s *Store) ClearSession(ctx context.Context, state chat.Session) error {
 	return s.changeSession(ctx, state, "", func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM turn_embeddings WHERE session=?", state.Name); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM session_summaries WHERE session=?", state.Name); err != nil {
 			return err
 		}

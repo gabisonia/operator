@@ -37,14 +37,18 @@ func run(ctx context.Context, args []string) (err error) {
 	}
 	fs := flag.NewFlagSet("operator", flag.ContinueOnError)
 	path := fs.String("config", "", "YAML file (defaults to ./operator.yaml when present)")
-	var dataset, sessionName string
+	var dataset, checkpointDir, sessionName string
+	var compareSearch bool
 	if bench {
+		fs.StringVar(&checkpointDir, "checkpoint-dir", "", "save and resume completed benchmark rows in this directory")
 		fs.StringVar(&dataset, "dataset", "", "labeled JSONL dataset")
-	} else if !memoryBench {
+	} else if memoryBench {
+		fs.BoolVar(&compareSearch, "compare-search", false, "compare keyword and hybrid memory retrieval on identical queries")
+	} else {
 		fs.StringVar(&sessionName, "session", "", "create or resume a named conversation")
 	}
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "Usage: operator [-config file] [-session name]\n       operator benchmark -dataset file [-config file]\n       operator benchmark-memory [-config file]")
+		fmt.Fprintln(fs.Output(), "Usage: operator [-config file] [-session name]\n       operator benchmark -dataset file [-config file] [-checkpoint-dir dir]\n       operator benchmark-memory [-config file] [-compare-search]")
 		fs.PrintDefaults()
 	}
 	if err = fs.Parse(args); errors.Is(err, flag.ErrHelp) {
@@ -101,11 +105,19 @@ func run(ctx context.Context, args []string) (err error) {
 		}
 	}
 	if memoryBench {
+		if compareSearch {
+			return benchmark.CompareSearch(ctx, e, os.Stdout)
+		}
 		return benchmark.RunMemory(ctx, e, os.Stdout)
 	}
 	if bench {
 		fmt.Printf("Routing benchmark · %d prompts · threshold %g\nLocal: %s · Cloud: %s\n\n", len(rows), c.Threshold, c.Local.Model, c.Cloud.Model)
-		report, err := benchmark.Run(ctx, e, rows, os.Stdout)
+		var report benchmark.Report
+		if checkpointDir != "" {
+			report, err = benchmark.RunCheckpointed(ctx, e, rows, os.Stdout, checkpointDir)
+		} else {
+			report, err = benchmark.Run(ctx, e, rows, os.Stdout)
+		}
 		fmt.Println(report)
 		if err == nil && (report.Stats.Failures > 0 || report.LocalFailures > 0) {
 			return errors.New("benchmark encountered provider failures")
@@ -119,7 +131,13 @@ func run(ctx context.Context, args []string) (err error) {
 	defer db.Close()
 	session, cancel := context.WithCancel(ctx)
 	defer cancel()
-	model := ui.New(session, e, db, logger)
+	var repo ui.Repository = db
+	if c.Memory.Search == "hybrid" {
+		hybrid := db.Hybrid(c, provider.NewLocalEmbeddings(c))
+		hybrid.OnUnavailable = func() { logger.Warn("local embedding search unavailable; used keyword search") }
+		repo = hybrid
+	}
+	model := ui.New(session, e, repo, logger)
 	if sessionName != "" {
 		if err := model.OpenSession(sessionName); err != nil {
 			return err

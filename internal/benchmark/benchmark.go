@@ -51,8 +51,12 @@ type Report struct {
 }
 
 func Run(ctx context.Context, e *inference.Engine, rows []Row, output io.Writer) (Report, error) {
-	var b Report
-	for i, row := range rows {
+	return runRows(ctx, e, rows, output, Report{}, nil)
+}
+
+func runRows(ctx context.Context, e *inference.Engine, rows []Row, output io.Writer, b Report, save func(Report) error) (Report, error) {
+	for i := b.Stats.Requests; i < len(rows); i++ {
+		row := rows[i]
 		if err := ctx.Err(); err != nil {
 			return b, err
 		}
@@ -75,6 +79,11 @@ func Run(ctx context.Context, e *inference.Engine, rows []Row, output io.Writer)
 			b.FN++
 		default:
 			b.TN++
+		}
+		if save != nil {
+			if err := save(b); err != nil {
+				return b, err
+			}
 		}
 		expected := "local"
 		if *row.Expected {

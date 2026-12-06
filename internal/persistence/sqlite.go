@@ -48,6 +48,11 @@ func Open(path string) (*Store, error) {
 		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS session_summaries (
 			session TEXT PRIMARY KEY, through_version INTEGER NOT NULL, turns INTEGER NOT NULL, summary TEXT NOT NULL)`)
 	}
+	if err == nil {
+		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS turn_embeddings (
+   session TEXT NOT NULL, version INTEGER NOT NULL, space TEXT NOT NULL, vector BLOB NOT NULL,
+   PRIMARY KEY(session,space,version))`)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err

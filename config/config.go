@@ -41,7 +41,13 @@ type Strategy struct {
 
 type Price struct{ Input, Output *float64 }
 
+type Memory struct {
+	Search         string
+	EmbeddingModel string `yaml:"embedding_model"`
+}
+
 type Config struct {
+	Memory       Memory `json:",omitzero"`
 	Mode         string
 	Local        Local
 	Cloud        Cloud
@@ -105,6 +111,12 @@ func endpoint(s string) bool {
 }
 
 func (c Config) Validate() error {
+	if c.Memory.Search != "keyword" && c.Memory.Search != "hybrid" {
+		return errors.New("memory.search must be keyword or hybrid")
+	}
+	if strings.TrimSpace(c.Memory.EmbeddingModel) == "" {
+		return errors.New("memory.embedding_model is required")
+	}
 	if c.Local.Hosting != "docker" && c.Local.Hosting != "native" {
 		return errors.New("local.hosting must be docker or native")
 	}

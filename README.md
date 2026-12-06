@@ -122,9 +122,21 @@ Older accepted turns remain searchable with `/recall TEXT` inside their named se
 
 ### Model-initiated memory search
 
-In a named chat, ask a question such as *“Why did we reschedule the release?”* Once the session has an accepted turn, Operator offers the model the read-only `search_memory` tool. A model can answer directly or request a keyword search. SQLite returns up to three matching turns from that session. The answer and any cloud escalation receive the matching excerpts within the configured context budget. Set `history_turns: 0` to disable automatic memory search as well as past context. You can still search manually with `/recall TEXT`.
+In a named chat, ask a question such as *“Why did we reschedule the release?”* Once the session has an accepted turn, Operator offers the model the read-only `search_memory` tool. A model can answer directly or request a search. The default keyword retriever returns up to three matching turns from that session. The answer and any cloud escalation receive the matching excerpts within the configured context budget. Set `history_turns: 0` to disable automatic memory search as well as past context. You can still search manually with `/recall TEXT`.
 
-The **Execution** section shows the tool decision, matched turn IDs, database lookup time and the model call that requested it. The answer header identifies the model that delivered the reply. Tool arguments and retrieved text stay out of inference metadata.
+The **Execution** section shows the tool decision, matched turn IDs, retrieval time and the model call that requested it. The answer header identifies the model that delivered the reply. Tool arguments and retrieved text stay out of inference metadata.
+
+### Enable hybrid memory search
+
+Set these fields in `operator.yaml` to combine keyword matches with locally generated embeddings for the model’s `search_memory` tool.
+
+```yaml
+memory:
+  search: hybrid
+  embedding_model: nomic-embed-text
+```
+
+With Aspire, restart the AppHost to provision the embedding model. For standalone use, run `ollama pull nomic-embed-text` on the Ollama server configured under `local.endpoint`. The first lookup indexes existing accepted turns in that named chat. Subsequent lookups reuse the SQLite vectors and index newly saved turns. If the embedding provider is unavailable, chat uses keyword results and writes a warning when file logging is enabled. Manual `/recall TEXT` always performs a literal search.
 
 ### Benchmarking memory recall
 
@@ -144,7 +156,22 @@ Three consecutive local runs of JetBrains Mellum2.1-12B-A2.5B-Instruct Q4_K_M wi
 | Paraphrased questions that retrieved the source | 0/6 |
 | Mean added end-to-end latency across all questions | 0.77 s |
 
-Mellum found the supplier’s missed shipment for “Why did we postpone the launch?” For “Why did we push back the release?” it searched for `release` and retrieved the codename instead. Likewise, `duplicate front door` missed the saved phrase “spare key.” These two cases give a local semantic retriever a concrete target for comparison against keyword search.
+Mellum found the supplier’s missed shipment for “Why did we postpone the launch?” For “Why did we push back the release?” it searched for `release` and retrieved the codename instead. Likewise, `duplicate front door` missed the saved phrase “spare key.” The paired search benchmark replays these same tool arguments against both retrievers.
+
+Run `go run ./cmd/operator benchmark-memory -compare-search` with the embedding model installed. The report compares the same eight memory questions and 32 saved turns, alternates method order, and shows the query, turn IDs, lookup time, and local answer for each pair. It times initial indexing separately. The standalone arithmetic control has no memory lookup and is excluded.
+
+Two local passes with Mellum 2.1 Instruct Q4_K_M, validation-only evaluation and `nomic-embed-text` produced the same counts on each pass.
+
+| Per pass on the same eight questions | Keyword | Hybrid |
+| --- | ---: | ---: |
+| Correct turn in the top three | 4/6 | 5/6 |
+| Correct turn on paraphrases | 0/2 | 1/2 |
+| Supported citations | 4/6 | 5/6 |
+| Missing facts answered with `UNKNOWN` | 2/2 | 2/2 |
+| Answers passing the fixture checks | 6/8 | 7/8 |
+| Mean lookup time per pass, after indexing | <1 ms | 9–13 ms |
+
+Hybrid search recovered the supplier explanation for `release`. For `duplicate front door` it retrieved an unrelated inventory turn, and Mellum answered `UNKNOWN`. A separate named-chat CLI run let Mellum choose its own tool query on a 26-turn fixture. It invoked hybrid search, retrieved only the codename turn, and answered `UNKNOWN` to the launch question. A gain on a replayed query does not guarantee recall in live chat. Building the 32-turn comparison index took 891 ms on the first pass and 308 ms on the second. Keyword search remains the default. [Retrieval and cache design](docs/architecture.md#hybrid-memory-retrieval)
 
 ## Commands
 
@@ -178,6 +205,14 @@ aspire logs benchmark --follow
 
 The Aspire resource uses `examples/routing.jsonl`. To run a different dataset directly, set `OPERATOR_OLLAMA_ENDPOINT` to the Ollama URL shown by `aspire describe`, then run `go run ./cmd/operator benchmark -dataset path/to/rows.jsonl`.
 
+For a resumable run, supply a checkpoint directory. Run the same command again to continue after the last recorded row.
+
+```sh
+go run ./cmd/operator benchmark -dataset examples/routing.jsonl -checkpoint-dir .aspire/bench-checkpoints
+```
+
+Operator saves aggregate results after each completed row, including rows with provider failures. On resume, look for `Restored N/M completed rows.` An interrupted in-flight row can run again. Changing the dataset or resolved configuration starts a separate report. Use a fresh directory to repeat the same experiment from scratch. [How benchmark checkpoints work](docs/architecture.md#benchmark-checkpoints)
+
 The benchmark uses the configured **live providers** in automatic mode and can incur cloud charges. Each JSON line is an independent turn with a `prompt` and a boolean `expected_escalation`. A positive label means the reviewer wants cloud escalation. The [five example rows](examples/routing.jsonl) illustrate the format. For meaningful results, review drafts from your chosen local model, label a representative held-out dataset, and compare thresholds on the same rows.
 
 | Metric | Definition |
@@ -204,3 +239,15 @@ go -C aspire-apphost test ./...
 ```
 
 The tests use scripted providers, loopback HTTP servers and temporary SQLite databases. They exercise the actual SDK adapter, routing policy, benchmark, conversation transitions and failure handling without model credentials.
+
+### Try MAF session memory and structured output
+
+In ordinary chat, Operator stores accepted turns in a MAF session and applies MAF’s sliding window at `history_turns`. Use `/context` to inspect retained turns and the rolling summary. The local self-evaluator uses MAF structured output for its verdict when the `self` strategy is enabled.
+
+With Ollama listening on port 11434, run this experiment with any installed model that supports structured output. Replace `llama3.2:3b` with its model name.
+
+```sh
+go test -v -count=1 ./examples/maf -args -maf-model llama3.2:3b
+```
+
+The first message gives the model a random parcel code. The second asks for the code again using the same MAF in-memory session. On each turn MAF requests a JSON object, decodes it into a Go struct, and the test checks the exact code and prints the elapsed time. The experiment calls local Ollama directly through MAF’s OpenAI-compatible adapter. [Test source](examples/maf/session_test.go)

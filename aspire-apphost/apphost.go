@@ -31,14 +31,21 @@ func run() error {
 	}
 
 	var model aspire.OllamaModelResource
+	var embeddings aspire.OllamaModelResource
 	var endpoint aspire.EndpointReference
 	if c.Local.Hosting == "native" {
 		ollama := builder.AddOllamaLocal("ollama")
 		model = ollama.AddNamedModel("local-model", c.Local.Model)
+		if c.Memory.Search == "hybrid" {
+			embeddings = ollama.AddNamedModel("memory-embeddings", c.Memory.EmbeddingModel)
+		}
 		endpoint = ollama.GetEndpoint("http")
 	} else {
 		ollama := builder.AddOllama("ollama").WithDataVolume(aspire.DataVolumeName("operator-ollama-models"))
 		model = ollama.AddNamedModel("local-model", c.Local.Model)
+		if c.Memory.Search == "hybrid" {
+			embeddings = ollama.AddNamedModel("memory-embeddings", c.Memory.EmbeddingModel)
+		}
 		endpoint = ollama.GetEndpoint("http")
 	}
 	cloud := builder.AddExternalService("cloud", c.Cloud.Endpoint)
@@ -58,6 +65,9 @@ func run() error {
 			WithEnvironment("OPERATOR_CLOUD_ENDPOINT", cloud).
 			WithOtlpExporter(aspire.OtlpExporterProtocol(aspire.OtlpProtocolGrpc)).
 			WaitFor(model)
+		if embeddings != nil {
+			app.WaitFor(embeddings)
+		}
 		if key != nil {
 			app.WithEnvironment(c.Cloud.KeyEnv, key)
 		}

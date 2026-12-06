@@ -218,12 +218,14 @@ func self(judge chat.Provider) Strategy {
 		if err != nil {
 			return Signal{Detail: fmt.Sprintf("local judge unavailable: %v", err), NeedsReview: true}
 		}
-		var result struct {
-			Check, Verdict string
-			Grounded       *bool
-			Score          *float64
+		result := answer.Review
+		if result == nil {
+			result = new(chat.Review)
+			if err := json.Unmarshal([]byte(answer.Text), result); err != nil {
+				return Signal{Detail: "local judge returned an incomplete assessment", NeedsReview: true, Usage: &answer.Usage}
+			}
 		}
-		if json.Unmarshal([]byte(answer.Text), &result) != nil || strings.TrimSpace(result.Check) == "" || result.Grounded == nil || result.Score == nil || !config.Unit(*result.Score) || (answer.Finish != "" && answer.Finish != "stop") {
+		if strings.TrimSpace(result.Check) == "" || result.Grounded == nil || result.Score == nil || !config.Unit(*result.Score) || (answer.Finish != "" && answer.Finish != "stop") {
 			return Signal{Detail: "local judge returned an incomplete assessment", NeedsReview: true, Usage: &answer.Usage}
 		}
 		s := value(*result.Score, "local judge found the answer supported")

@@ -2,6 +2,7 @@ package benchmark
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -46,5 +47,45 @@ func TestBenchmarkLabels(t *testing.T) {
 		if !strings.Contains(b.String(), s) {
 			t.Fatal(b)
 		}
+	}
+}
+
+type cancelAfterRow struct{ cancel context.CancelFunc }
+
+func (w cancelAfterRow) Write(p []byte) (int, error) {
+	w.cancel()
+	return len(p), nil
+}
+
+func TestCheckpointedBenchmarkResumesFromLastCompletedRow(t *testing.T) {
+	c, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &inference.Engine{Local: stub{}, Cloud: stub{}, Evaluator: evaluation.New([]config.Strategy{{Name: "validation", Weight: 1}}, nil), Config: c}
+	no := false
+	rows := []Row{{"good", &no}, {"good", &no}}
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	partial, err := RunCheckpointed(ctx, e, rows, cancelAfterRow{cancel}, dir)
+	if !errors.Is(err, context.Canceled) || partial.Stats.Requests != 1 {
+		t.Fatal(partial, err)
+	}
+	var out strings.Builder
+	resumed, err := RunCheckpointed(t.Context(), e, rows, &out, dir)
+	if err != nil || resumed.TN != 2 || !strings.Contains(out.String(), "[2/2]") || strings.Contains(out.String(), "[1/2]") {
+		t.Fatal(resumed, err, out.String())
+	}
+	out.Reset()
+	done, err := RunCheckpointed(t.Context(), e, rows, &out, dir)
+	if err != nil || done != resumed || !strings.Contains(out.String(), "Restored 2/2") {
+		t.Fatal(done, err, out.String())
+	}
+	out.Reset()
+	rows[0].Prompt = "changed"
+	_, err = RunCheckpointed(t.Context(), e, rows, &out, dir)
+	if err != nil || !strings.Contains(out.String(), "[1/2]") {
+		t.Fatal(err, out.String())
 	}
 }
